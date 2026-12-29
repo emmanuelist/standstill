@@ -14,11 +14,14 @@ from standstill import machines
 
 WORK = ": > /go; i=0; until grep -q ^exit= /result || [ $i -ge 1000 ]; do sleep 0.01; i=$((i+1)); done; cat /result"
 ROARING = "https://github.com/RoaringBitmap/CRoaring/releases/download"
+POOL = "https://raw.githubusercontent.com/Pithikos/C-Thread-Pool/2b56942a7347280ea4d0ede238cefacef96db4bb"
 DIGESTS = {
-    "v5.1.1/roaring.c": "57aaf76644fd5d1bc7ab14b116f8b8dd8733b69e9fd7b1f48098370a2ce45387",
-    "v5.1.1/roaring.h": "cb719362f408e158f0aabd129397baaff17abfa155ee3b2800e8762f4275bf97",
-    "v5.2.0/roaring.c": "b04bb3d9a6637cacb26eb09bafc5dde1e78acebc74d2026f014e9b11cf62b363",
-    "v5.2.0/roaring.h": "a936cc99882113f27002e8fe6eb7210d2a5af3b546f460b17206f5297afe93cd",
+    f"{POOL}/thpool.c": "74be2a6efcbc27f93c378d6feedad2b4c56b490d4cddc5dad01e3dfdb12dd255",
+    f"{POOL}/thpool.h": "f34afa340172aa24d6373d66a854adef14e35589b4ea14c2288204d491c9282b",
+    f"{ROARING}/v5.1.1/roaring.c": "57aaf76644fd5d1bc7ab14b116f8b8dd8733b69e9fd7b1f48098370a2ce45387",
+    f"{ROARING}/v5.1.1/roaring.h": "cb719362f408e158f0aabd129397baaff17abfa155ee3b2800e8762f4275bf97",
+    f"{ROARING}/v5.2.0/roaring.c": "b04bb3d9a6637cacb26eb09bafc5dde1e78acebc74d2026f014e9b11cf62b363",
+    f"{ROARING}/v5.2.0/roaring.h": "a936cc99882113f27002e8fe6eb7210d2a5af3b546f460b17206f5297afe93cd",
 }
 
 
@@ -28,19 +31,21 @@ class Target:
     sources: tuple[str, ...]
     # What one round of it says: broken or not, or None when it is neither.
     judge: Callable[[str], bool | None]
-    roaring: str | None = None
+    # A library that is fetched, unchanged: where from, and its name there without .c and .h.
+    library: tuple[str, str] | None = None
+    rounds: int = 1000
 
     def build(self, *flags: str) -> str:
         more: list[str] = []
-        if self.roaring:
-            folder = pathlib.Path("roaring") / self.roaring
+        if self.library:
+            source, name = self.library
+            folder = pathlib.Path("fetched") / self.name
             folder.mkdir(parents=True, exist_ok=True)
-            for file in ("roaring.c", "roaring.h"):
-                subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", folder / file, f"{ROARING}/{self.roaring}/{file}"],
-                               check=True)
-                if hashlib.sha256((folder / file).read_bytes()).hexdigest() != DIGESTS[f"{self.roaring}/{file}"]:
-                    raise RuntimeError(f"{folder / file} is not the file that was released")
-            more = [f"-I{folder}", str(folder / "roaring.c")]
+            for file in (f"{name}.c", f"{name}.h"):
+                subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", folder / file, f"{source}/{file}"], check=True)
+                if hashlib.sha256((folder / file).read_bytes()).hexdigest() != DIGESTS[f"{source}/{file}"]:
+                    raise RuntimeError(f"{folder / file} is not the file that was asked for")
+            more = [f"-I{folder}", str(folder / f"{name}.c")]
         subprocess.run(["gcc", "-O2", "-g", "-pthread", *flags, "-o", self.name, *self.sources, *more], check=True)
         return self.name
 
@@ -52,9 +57,9 @@ class Target:
         return broke
 
     def often(self, copy: machines.Machine) -> int:
-        """Lets it run as it would by itself, 100 times with 1000 rounds each: how many of the 100 broke."""
-        good = {"shop": "rounds=1000 sold_twice=0"}.get(self.name, "rounds=1000 wrong=0")
-        return int(copy.run(f"n=0; for i in $(seq 100); do /{self.name} 1000 2>&1 | grep -qx '{good}' || n=$((n+1)); done; echo $n",
+        """Lets it run as it would by itself, 100 times with `rounds` each: how many of the 100 broke."""
+        good = f"rounds={self.rounds} {'sold_twice' if self.name == 'shop' else 'wrong'}=0"
+        return int(copy.run(f"n=0; for i in $(seq 100); do /{self.name} {self.rounds} 2>&1 | grep -qx '{good}' || n=$((n+1)); done; echo $n",
                             within=100))
 
     @contextlib.contextmanager
@@ -72,8 +77,8 @@ def _shop(said: str) -> bool | None:
     return {"rounds=1 sold_twice=0\nexit=0": False, "rounds=1 sold_twice=1\nexit=0": True}.get(said.strip())
 
 
-def _bitmaps(said: str) -> bool | None:
-    """Broken: a bitmap has other values than were put into it, or the program died of a signal."""
+def _counts(said: str) -> bool | None:
+    """Broken: the program counted something wrong, or died of a signal."""
     if said.strip() == "rounds=1 wrong=0\nexit=0":
         return False
     return True if re.search(r"^(rounds=1 wrong=1|exit=1(3[2-9]|[4-9]\d))$", said, re.MULTILINE) else None
@@ -81,6 +86,7 @@ def _bitmaps(said: str) -> bool | None:
 
 TARGETS = {target.name: target for target in (
     Target("shop", ("guest/shop.c",), _shop),
-    Target("bitmaps", ("guest/bitmaps.c",), _bitmaps, "v5.1.1"),
-    Target("bitmaps-fixed", ("guest/bitmaps.c",), _bitmaps, "v5.2.0"),
+    Target("bitmaps", ("guest/bitmaps.c",), _counts, (f"{ROARING}/v5.1.1", "roaring")),
+    Target("bitmaps-fixed", ("guest/bitmaps.c",), _counts, (f"{ROARING}/v5.2.0", "roaring")),
+    Target("pools", ("guest/pools.c", "guest/guard.c"), _counts, (POOL, "thpool"), 100),
 )}

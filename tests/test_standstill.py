@@ -56,6 +56,7 @@ class Tests(unittest.TestCase):
         for text, shared in {
             "lock xadd %eax,(%rdi)": True, "xchg %rax,0x2f(%rip) # 4080 <opened>": True, "cmpl $0x0,0x8(%rax,%rbx,4)": True,
             "mov %fs:0x28,%rax": False, "mov 0x18(%rsp),%rax": False, "mov %rax,-0x8(%rbp)": False,
+            "call 1190 <pthread_mutex_unlock@plt>": True, "call 15a0 <sell>": False,
             "lea 0x4(%rdi),%rax": False, "nopw 0x0(%rax,%rax,1)": False, "call *0x2fe2(%rip) # 3fc0 <main@plt>": False,
             "mov %rax,%rbx": False, "jmp 1139 <f(int)+0x9>": False,
         }.items():
@@ -75,6 +76,7 @@ class Tests(unittest.TestCase):
             ("lock subl $0x1,0x10(%rbx)", "10:3:-:1:4", 4, True),
             ("cmpb $0x0,0x2b4d(%rip) # 4028 <completed.0>", "559a00004028:-:-:1:1", 1, False),
             ("cmp %rbx,0x28c5(%rip) # 4010 <rounds>", "559a00004010:-:-:1:8", 8, False),
+            ("call 1190 <pthread_mutex_unlock@plt>", "0:7:-:1:8", 8, None),
             ("mov %r8w,0x2(%r9)", "2:9:-:1:2", 2, True),
             ("mov %sil,(%rax)", "0:0:-:1:1", 1, True),
         ):

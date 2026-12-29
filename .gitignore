@@ -3,7 +3,8 @@ src/
 /shop
 /bitmaps
 /bitmaps-fixed
-/roaring/
+/pools
+/fetched/
 cluster.toml
 .virtax-state/
 SHA256SUMS

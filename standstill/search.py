@@ -164,7 +164,7 @@ def other_side(held: code.Instruction, found: list[Touch], just_before_us: int =
     that nothing of the program made is not told: a thread that ends clears up its memory too."""
     for touch in found:
         if touch.after_us >= -just_before_us and (touch.instruction or touch.callers) \
-                and (held.writes() or touch.writes() is not False):
+                and (held.writes() is not False or touch.writes() is not False):
             return touch
     return None
 

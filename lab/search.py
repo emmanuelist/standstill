@@ -6,6 +6,7 @@ processor. Only when it is done is what it found compared with where the source 
 shop            the race planted in guest/shop.c
 bitmaps         CRoaring 5.1.1, unchanged: https://github.com/RoaringBitmap/CRoaring/issues/876
 bitmaps-fixed   the same with CRoaring 5.2.0, where it is fixed: nothing should break
+pools           C-Thread-Pool as of 2b56942, unchanged, with a malloc that cuts off freed memory
 """
 
 from __future__ import annotations
@@ -37,10 +38,12 @@ def as_the_source_says(target: Target, program: str, candidates: list[code.Instr
     if target.name == "bitmaps":
         return bool(broke) and all(CLONE & {function for function, _ in code.source(program, one.instruction.at)}
                                    for one in broke)
+    if target.name == "pools":
+        return bool(broke)
     return not broke
 
 
-FREE = {"shared_container_free", "container_free"}
+OTHER_SIDE = {"shop": {"sell"}, "bitmaps": {"shared_container_free", "container_free"}, "pools": {"thpool_destroy"}}
 
 
 def told(program: str, at: int) -> str:
@@ -79,7 +82,7 @@ def main() -> int:
 
     with machines.fork(point, boot) as copy:
         often = target.often(copy)
-    print(f"by itself: {often} of 100 runs of 1000 rounds broke", flush=True)
+    print(f"by itself: {often} of 100 runs of {target.rounds} rounds broke", flush=True)
     controls = [search.tried(point, boot, None, target.work) for _ in range(CONTROLS)]
     print(f"no hold: {sum(t.broke for t in controls)} of {CONTROLS} forks broke", flush=True)
 
@@ -117,9 +120,8 @@ def main() -> int:
         "no stray stops and no errors": not any(t.stray or t.errors for t in every),
     }
     if broke:
-        names = FREE if target.name == "bitmaps" else {"sell"}
         checks["the other side of the race is what the source says it is"] = race is not None and any(
-            name in where for where in race["other_in"] for name in names)
+            name in where for where in race["other_in"] for name in OTHER_SIDE[target.name])
         checks["the recipe broke at least 19 of 20 forks"] = sum(t.broke for t in replays) >= REPLAYS * 0.95
     for check, held in checks.items():
         print("PASS" if held else "FAIL", check)
@@ -133,7 +135,7 @@ def main() -> int:
         with open(summary, "a") as out:
             print(f"**{target.name}**: {len(candidates)} instructions may touch shared memory; the work came by "
                   f"{len(covered.came)}; held at {len(tries)}, {len(broke)} broke and did again, {chance} by chance, in {took:.1f} s. By itself {often} of 100 "
-                  f"runs of 1000 rounds broke; without a hold {sum(t.broke for t in controls)} of {CONTROLS} forks did; the "
+                  f"runs of {target.rounds} rounds broke; without a hold {sum(t.broke for t in controls)} of {CONTROLS} forks did; the "
                   f"recipe broke {sum(t.broke for t in replays)} of {len(replays)}.\n", file=out)
             if race:
                 print(f"Held: `{race['held']}` in {race['held_in']}. Meanwhile the other processor: `{race['other']}` in "

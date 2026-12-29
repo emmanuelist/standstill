@@ -19,6 +19,8 @@ OPERAND = re.compile(r"(?P<segment>%[c-gs]s:)?(?P<plus>-?0x[0-9a-f]+)?"
                      r"\((?:%(?P<base>\w+))?(?:,%(?P<index>\w+),(?P<scale>\d))?\)")
 SIZES = {"b": 1, "w": 2, "l": 4, "q": 8}
 REGISTERS = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
+# The library uses memory for the program.
+LIBRARY = re.compile(r"^(?:bnd )?call [0-9a-f]+ <.+@plt>$")
 STACK = re.compile(r"\(%[re][sb]p[,)]")
 
 
@@ -31,12 +33,17 @@ class Instruction:
     length: int = 0
 
     def shared(self) -> bool:
-        """Whether it reads or writes memory that another thread may: any but that at the stack's own registers."""
+        """Whether it reads or writes memory that another thread may: any but that at the stack's own registers. A call to a
+        library counts too."""
+        if LIBRARY.match(self.text):
+            return True
         operands = self.text.split("#")[0].split("<")[0]
         return "(" in operands and not NO_ACCESS.match(self.text) and not STACK.search(operands)
 
-    def writes(self) -> bool:
-        """Whether it changes the memory it uses: that is its last operand then."""
+    def writes(self) -> bool | None:
+        """Whether it changes the memory it uses: that is its last operand then. None: a library does what it does."""
+        if LIBRARY.match(self.text):
+            return None
         return self.shared() and OPERAND.search(self.text).end() == len(self._operands()) \
             and not self.text.removeprefix("lock ").startswith(("cmp", "test", "bt "))
 
@@ -45,6 +52,8 @@ class Instruction:
 
     def size(self) -> int:
         """How many bytes of memory it uses; 8 when it is more than a debug register can watch."""
+        if LIBRARY.match(self.text):
+            return 8
         name = self.text.removeprefix("lock ").split()[0]
         if part := re.match(r"mov[sz]([bw])[wlq]$", name):
             return SIZES[part[1]]
@@ -55,7 +64,10 @@ class Instruction:
         return SIZES.get(name[-1], 8) if not registers.count("%") else 8
 
     def operand(self, base: int) -> str | None:
-        """The memory it uses as a monitor's `watch` takes it, in a program put at `base`."""
+        """The memory it uses as a monitor's `watch` takes it, in a program put at `base`. For a call to a library,
+        what its first argument points to: a lock, or what is freed."""
+        if LIBRARY.match(self.text):
+            return f"0:{REGISTERS.index('rdi')}:-:1:8"
         found = OPERAND.search(self.text)
         if not found or found["segment"]:
             return None

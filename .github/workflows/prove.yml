@@ -72,7 +72,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lab: [snapshot, search shop, search bitmaps, search bitmaps-fixed]
+        lab: [snapshot, search shop, search bitmaps, search bitmaps-fixed, search pools]
         host: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
