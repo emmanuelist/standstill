@@ -1,0 +1,96 @@
+name: prove
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s tests -v
+  monitor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: built
+        with:
+          path: built
+          key: monitor-0.1.26-${{ hashFiles('monitor/**') }}
+      - name: Build the monitor from virtax's source
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          git clone -q --depth 1 --branch v0.1.26 https://github.com/boxd-sh/virtax src
+          python3 monitor/apply.py src
+          cd src
+          ./setup --release
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH" VIRTAX_RELEASE=0.1.26 VIRTAX_COMMIT=$(git rev-parse HEAD)
+          cargo build --release --locked --package virtax-vmm --bin virtax-vmm
+          install -D target/release/virtax-vmm ../built/virtax-vmm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monitor
+          path: built/virtax-vmm
+          retention-days: 3
+  monitor-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: passed
+        with:
+          path: passed
+          key: monitor-tests-0.1.26-${{ hashFiles('monitor/**') }}
+      - name: Format, and the tests of virtax's processor loop with the hold in it
+        if: steps.passed.outputs.cache-hit != 'true'
+        run: |
+          git clone -q --depth 1 --branch v0.1.26 https://github.com/boxd-sh/virtax src
+          python3 monitor/apply.py src
+          cd src
+          ./setup --release
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+          cargo fmt --check --package virtax-vmm
+          sudo chmod 666 /dev/kvm
+          cargo test --locked --package virtax-vmm --lib vcpu
+          date > ../passed
+  snapshot:
+    needs: monitor
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: monitor
+          path: built
+      - run: lab/setup.sh
+      - run: python3 lab/snapshot.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: snapshot-${{ matrix.host }}
+          path: |
+            snapshot.json
+            recipe.json
+          if-no-files-found: ignore
+      - name: Logs
+        if: failure()
+        run: |
+          sudo journalctl --no-pager -n 100 -u virtax-worker -o cat | grep -v lsm_tree | cut -c1-400 || true
+          sudo dmesg | tail -20

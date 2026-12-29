@@ -1,0 +1,10 @@
+built/
+src/
+/shop
+cluster.toml
+.virtax-state/
+SHA256SUMS
+virtax-install-*
+recipe.json
+snapshot.json
+__pycache__/

@@ -1,0 +1,72 @@
+"""Makes, forks and removes machines with vx, and knows which monitor each has."""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import itertools
+import json
+import subprocess
+import time
+from collections.abc import Iterator
+
+from . import monitor
+
+
+def vx(*words: str, within: float = 120) -> str:
+    done = subprocess.run(["vx", *words], capture_output=True, text=True, timeout=within)
+    if done.returncode:
+        raise RuntimeError(f"vx {' '.join(words)}: exit {done.returncode}: {done.stderr.strip() or done.stdout.strip()}")
+    return done.stdout
+
+
+def made(*words: str, within: float = 120) -> dict:
+    return json.loads(vx("--json", *words, within=within))
+
+
+@dataclasses.dataclass(frozen=True)
+class Machine:
+    id: str
+    monitor: int
+
+    def run(self, script: str, within: float = 60) -> str:
+        return vx("machine", "exec", "--no-terminal", self.id, "--", "sh", "-c", script, within=within)
+
+
+_numbers = itertools.count(1)
+
+
+@contextlib.contextmanager
+def machine(disk: str, *words: str) -> Iterator[Machine]:
+    """A running machine from `disk`, removed with its disks at the end. Machines are made one at a time: the monitor
+    that begins to listen meanwhile is the new machine's."""
+    before = monitor.listening()
+    id = made("machine", "create", disk, "--name", f"standstill-{next(_numbers)}", "--wait", *words)["id"]
+    try:
+        until = time.monotonic() + 10
+        while len(new := monitor.listening() - before) != 1:
+            if len(new) > 1 or time.monotonic() > until:
+                raise RuntimeError(f"which monitor {id} has is not known: {sorted(new)} are new")
+            time.sleep(0.01)
+        yield Machine(id, new.pop())
+    finally:
+        vx("machine", "stop", id, "--force", "--wait")
+        vx("machine", "remove", id, "--disks", "all")
+
+
+def capture(source: Machine) -> str:
+    point = made("machine", "capture", source.id)["id"]
+    vx("point", "wait", point)
+    return point
+
+
+def boot_disk(point: str) -> str:
+    return next(disk["disk"] for disk in made("point", "get", point)["disks"] if disk["name"] == "boot")
+
+
+@contextlib.contextmanager
+def fork(point: str, boot: str) -> Iterator[Machine]:
+    """A machine that goes on from `point`, on a disk of its own."""
+    disk = made("disk", "copy", boot)["id"]
+    with machine(disk, "--point", point) as copy:
+        yield copy
