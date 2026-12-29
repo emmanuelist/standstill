@@ -4,14 +4,18 @@
 //! namespace, `standstill-<pid>`, one line a connection:
 //!
 //! - `arm at=<hex> [cpu=<n>] [space=<hex>] [pass=<n>] [stops=<n>] [hold=<us>]
-//!   [watch=<hex>:<register>:<register>:<scale>:<size>]`:
+//!   [watch=<hex>:<register>:<register>:<scale>:<size>] [swap=<us>]`:
 //!   stop at the instruction at `at`, on processor `cpu` alone, in the address
 //!   space `space` alone (its CR3), from the `pass`th time it comes there
 //!   (1, unless given), `stops` times (no end, unless given), `hold`
 //!   microseconds each. `watch` is memory the instruction uses, as it says it
 //!   itself: a number, a register and a scaled register (`-` for none) to add
 //!   up, and 1, 2, 4 or 8 bytes. Who touches it until the hold ends is noted.
-//!   Said as a number alone, it is watched from the start, and none is missed
+//!   Said as a number alone, it is watched from the start, and none is missed.
+//!   With `swap`, only who writes to it is noted, and the first of the
+//!   program's other threads to do so during the hold changes places with the
+//!   held one: that goes on at once, and the writer is held after its write,
+//!   for `swap` microseconds
 //! - `cover at=<hex>:<hex>:<hex>,...`: puts a breakpoint instruction at each of
 //!   these, said as the address the program knows, the machine's physical one,
 //!   and the byte that is there now. Each is taken away as it is first come
@@ -53,6 +57,8 @@ const SPACE: u64 = 0x000f_ffff_ffff_f000;
 const FIVE_LEVELS: u64 = 1 << 12;
 /// Address spaces remembered at most.
 const MOST_SPACES: usize = 64;
+/// Where the program's part of an address space is over.
+const KERNEL: u64 = 1 << 63;
 /// The breakpoint instruction, and the number of the exception it raises.
 const INT3: u8 = 0xcc;
 const BREAKPOINT: u32 = 3;
@@ -105,7 +111,7 @@ impl Operand {
     }
 
     /// What a debug register can watch of it: it wants a multiple of the size.
-    fn watch(&self, regs: &kvm_regs) -> Watch {
+    fn watch(&self, regs: &kvm_regs, writes: bool) -> Watch {
         let numbered = [
             regs.rax, regs.rcx, regs.rdx, regs.rbx, regs.rsp, regs.rbp, regs.rsi, regs.rdi,
             regs.r8, regs.r9, regs.r10, regs.r11, regs.r12, regs.r13, regs.r14, regs.r15,
@@ -118,6 +124,7 @@ impl Operand {
         Watch {
             at: at & !(self.size - 1),
             size: self.size,
+            writes,
         }
     }
 }
@@ -126,10 +133,12 @@ impl Operand {
 struct Watch {
     at: u64,
     size: u64,
+    /// Whether reads are let by.
+    writes: bool,
 }
 
 impl Watch {
-    /// DR7 for breakpoint 1, on reads and writes.
+    /// DR7 for breakpoint 1, on writes, and on reads too unless they are let by.
     fn control(self) -> u64 {
         let length = match self.size {
             1 => 0,
@@ -137,7 +146,8 @@ impl Watch {
             8 => 2,
             _ => 3,
         };
-        1 << 10 | 1 << 2 | 3 << 20 | length << 22
+        let kind = if self.writes { 1 } else { 3 };
+        1 << 10 | 1 << 2 | kind << 20 | length << 22
     }
 }
 
@@ -149,11 +159,34 @@ struct Holding {
     space: Option<u64>,
     stack: Option<u64>,
     until: Instant,
+    /// How long another thread is held that writes to the watched memory.
+    swap: Option<Duration>,
 }
 
 impl Holding {
     fn is(&self, space: Option<u64>, stack: Option<u64>) -> bool {
         self.space == space && self.stack == stack
+    }
+
+    /// Who is held from now on, when a thread wrote to the watched memory and
+    /// is now at `after`: that one, if it is another of the same program and
+    /// in the program's own part of the memory.
+    fn struck(
+        &self,
+        now: Instant,
+        space: Option<u64>,
+        stack: Option<u64>,
+        after: u64,
+    ) -> Option<Self> {
+        let swap = self.swap.filter(|_| now < self.until)?;
+        let other = self.space == space && self.stack != stack && after < KERNEL;
+        other.then_some(Self {
+            at: after,
+            space,
+            stack,
+            until: now + swap,
+            swap: None,
+        })
     }
 }
 
@@ -176,6 +209,7 @@ struct Order {
     left: Option<u64>,
     hold: Duration,
     watch: Option<Operand>,
+    swap: Option<Duration>,
 }
 
 /// What a processor that came to a breakpoint does.
@@ -200,6 +234,7 @@ impl Order {
             left: None,
             hold: Duration::ZERO,
             watch: None,
+            swap: None,
         };
         let hex = |value: &str| u64::from_str_radix(value.trim_start_matches("0x"), 16).ok();
         for word in words {
@@ -212,11 +247,12 @@ impl Order {
                 "stops" => order.left = Some(value.parse().ok().filter(|stops| *stops > 0)?),
                 "hold" => order.hold = Duration::from_micros(value.parse().ok()?),
                 "watch" => order.watch = Some(Operand::parse(value)?),
+                "swap" => order.swap = Some(Duration::from_micros(value.parse().ok()?)),
                 _ => return None,
             }
         }
         order.at = at?;
-        Some(order)
+        (order.swap.is_none() || order.watch.is_some()).then_some(order)
     }
 
     fn came(&mut self, space: Option<u64>) -> Came {
@@ -305,6 +341,8 @@ impl Cover {
 #[derive(Default)]
 struct Counted {
     stops: u64,
+    /// Holds that went over to a thread that wrote to the watched memory.
+    swaps: u64,
     early: u64,
     elsewhere: u64,
     /// Stops where the order was already done: another processor came there
@@ -379,6 +417,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     done: None,
     counted: Counted {
         stops: 0,
+        swaps: 0,
         early: 0,
         elsewhere: 0,
         late: 0,
@@ -452,7 +491,7 @@ fn obey(line: &str) -> String {
                 state.begin();
                 state.order = Some(order);
                 if let Some(operand) = order.watch.filter(Operand::fixed) {
-                    state.watch(operand.watch(&kvm_regs::default()));
+                    state.watch(operand.watch(&kvm_regs::default(), order.swap.is_some()));
                 }
                 changed(&state);
                 "ok".to_owned()
@@ -465,7 +504,11 @@ fn obey(line: &str) -> String {
         },
         ["touched"] => {
             let state = lock(&STATE);
-            let watched = state.watched.unwrap_or(Watch { at: 0, size: 0 });
+            let watched = state.watched.unwrap_or(Watch {
+                at: 0,
+                size: 0,
+                writes: false,
+            });
             let touches: Vec<String> = (state.touches.iter())
                 .map(|touch| {
                     let stack: Vec<String> = (touch.stack.iter())
@@ -513,8 +556,9 @@ fn obey(line: &str) -> String {
             let counted = &state.counted;
             let spaces: Vec<String> = state.spaces.iter().map(|at| format!("{at:x}")).collect();
             format!(
-                "stops={} early={} elsewhere={} late={} stray={} errors={} spaces={}",
+                "stops={} swaps={} early={} elsewhere={} late={} stray={} errors={} spaces={}",
                 counted.stops,
+                counted.swaps,
                 counted.early,
                 counted.elsewhere,
                 counted.late,
@@ -636,6 +680,15 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, debug: kvm_debug_exit_arch) {
                 space: space.unwrap_or(0),
                 stack,
             });
+            let stack = stack_at(vcpu);
+            if let Some(writer) =
+                (state.holding).and_then(|held| held.struck(now, space, stack, at))
+            {
+                state.counted.swaps += 1;
+                state.holding = Some(writer);
+                state.watch = None;
+                changed(&state);
+            }
         }
         return;
     }
@@ -664,6 +717,7 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, debug: kvm_debug_exit_arch) {
         return;
     }
     let operand = state.order.and_then(|order| order.watch);
+    let swap = state.order.and_then(|order| order.swap);
     let came = match state.order.as_mut() {
         Some(order) if order.at == at => Some(order.came(space)),
         _ => None,
@@ -683,7 +737,7 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, debug: kvm_debug_exit_arch) {
             if let Some(operand) = operand
                 && let Ok(regs) = vcpu.get_regs()
             {
-                state.watch(operand.watch(&regs));
+                state.watch(operand.watch(&regs, swap.is_some()));
             }
             if !hold.is_zero() {
                 state.holding = Some(Holding {
@@ -691,6 +745,7 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, debug: kvm_debug_exit_arch) {
                     space,
                     stack: stack_at(vcpu),
                     until: now + hold,
+                    swap,
                 });
             }
             if last {
@@ -812,15 +867,16 @@ mod tests {
         };
         // -0x4(%rdi,%r15,8), 4 bytes.
         let operand = Operand::parse("fffffffffffffffc:7:15:8:4").expect("an operand");
-        let watch = operand.watch(&regs);
+        let watch = operand.watch(&regs, false);
         assert_eq!((watch.at, watch.size), (0x7014, 4));
         assert_eq!(watch.control(), 0xf0_0404);
         assert!(!operand.fixed());
         // What is not at a multiple of its size is watched from the one below.
         let fixed = Operand::parse("404c:-:-:1:8").expect("an operand");
         assert!(fixed.fixed());
-        assert_eq!(fixed.watch(&regs).at, 0x4048);
-        assert_eq!(fixed.watch(&regs).control(), 0xb0_0404);
+        assert_eq!(fixed.watch(&regs, false).at, 0x4048);
+        assert_eq!(fixed.watch(&regs, false).control(), 0xb0_0404);
+        assert_eq!(fixed.watch(&regs, true).control(), 0x90_0404);
         assert_eq!(Operand::parse("404c:-:-:1:3"), None);
         assert_eq!(Operand::parse("404c:16:-:1:4"), None);
         assert_eq!(Operand::parse("404c:-:-:1"), None);
@@ -833,11 +889,40 @@ mod tests {
             space: Some(0x5000),
             stack: Some(0x7ff0),
             until: Instant::now(),
+            swap: None,
         };
         assert!(holding.is(Some(0x5000), Some(0x7ff0)));
         assert!(!holding.is(Some(0x5000), Some(0x8ff0)));
         assert!(!holding.is(Some(0x6000), Some(0x7ff0)));
         assert!(!holding.is(Some(0x5000), None));
+    }
+
+    #[test]
+    fn a_hold_goes_over_to_another_thread_that_writes_while_it_lasts() {
+        let now = Instant::now();
+        let holding = Holding {
+            at: 0x401000,
+            space: Some(0x5000),
+            stack: Some(0x7ff0),
+            until: now + Duration::from_millis(20),
+            swap: Some(Duration::from_millis(3)),
+        };
+        let (space, other) = (holding.space, Some(0x8ff0));
+        let writer = Holding {
+            at: 0x402000,
+            space,
+            stack: other,
+            until: now + Duration::from_millis(3),
+            swap: None,
+        };
+        assert_eq!(holding.struck(now, space, other, 0x402000), Some(writer));
+        // The held one itself, another program, the kernel, and a hold that is over.
+        assert_eq!(holding.struck(now, space, holding.stack, 0x402000), None);
+        assert_eq!(holding.struck(now, Some(0x6000), other, 0x402000), None);
+        assert_eq!(holding.struck(now, space, other, KERNEL | 0x2000), None);
+        assert_eq!(holding.struck(holding.until, space, other, 0x402000), None);
+        // The writer keeps its hold, and one without a swap does too.
+        assert_eq!(writer.struck(now, space, holding.stack, 0x401003), None);
     }
 
     #[test]
@@ -941,6 +1026,8 @@ mod tests {
         assert_eq!(order("at=401000 colour=red"), None);
         assert_eq!(order("at=401000 pass=0"), None);
         assert_eq!(order("at=401000 stops=0"), None);
+        assert_eq!(order("at=401000 swap=5"), None);
+        assert!(order("at=401000 swap=5 watch=0:7:-:1:8").is_some());
         assert!(order("at=0x401000").is_some());
     }
 

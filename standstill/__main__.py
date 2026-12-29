@@ -11,6 +11,7 @@ import json
 import pathlib
 import subprocess
 import sys
+import traceback
 
 from . import machines, monitor
 from .find import find, replay, report
@@ -48,8 +49,11 @@ def _words() -> argparse.ArgumentParser:
 def main(words: list[str] | None = None) -> int:
     asked = _words().parse_args(words)
     if asked.does == "replay":
-        saved = json.loads(asked.found.read_text())
-        recipe, program = Recipe.of(saved["recipe"]), Program("", check=saved["check"], within=saved["within"])
+        try:
+            saved = json.loads(asked.found.read_text())
+            recipe, program = Recipe.of(saved["recipe"]), Program("", check=saved["check"], within=saved["within"])
+        except (ValueError, KeyError, TypeError):
+            raise ValueError(f"{asked.found} is not what `find` writes") from None
         tries = replay(recipe, machines.boot_disk(recipe.point), program.work, asked.times)
         for how, times in collections.Counter(one.how or "it did not break" for one in tries).most_common():
             print(f"{times} of {len(tries)}: {how}")
@@ -65,9 +69,16 @@ def main(words: list[str] | None = None) -> int:
     return 1
 
 
-if __name__ == "__main__":
+def run(words: list[str] | None = None) -> int:
+    """`main`, with 2 for whatever goes wrong: 1 says that there is a race, and nothing else."""
     try:
-        sys.exit(main())
+        return main(words)
     except (RuntimeError, ValueError, OSError, monitor.Refused, subprocess.SubprocessError) as wrong:
         print(f"standstill: {wrong}", file=sys.stderr)
-        sys.exit(2)
+    except Exception:
+        traceback.print_exc()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(run())

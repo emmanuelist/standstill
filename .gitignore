@@ -15,3 +15,7 @@ snapshot.json
 __pycache__/
 search.json
 found.json
+/pbzip2
+/pbzip2-fixed
+said.txt
+compare.json

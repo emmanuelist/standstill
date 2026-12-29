@@ -15,7 +15,10 @@ from . import monitor
 
 
 def vx(*words: str, within: float = 120) -> str:
-    done = subprocess.run(["vx", *words], capture_output=True, text=True, timeout=within)
+    try:
+        done = subprocess.run(["vx", *words], capture_output=True, text=True, timeout=within)
+    except FileNotFoundError:
+        raise RuntimeError("vx is not here: run lab/setup.sh on this host, then `. .virtax-state/env` in this shell") from None
     if done.returncode:
         raise RuntimeError(f"vx {' '.join(words)}: exit {done.returncode}: {done.stderr.strip() or done.stdout.strip()}")
     return done.stdout

@@ -27,6 +27,7 @@ class Counted:
     stray: int
     errors: int
     spaces: tuple[int, ...]
+    swaps: int = 0
 
     @classmethod
     def parse(cls, line: str) -> Counted:

@@ -85,6 +85,7 @@ def replay(recipe: Recipe, boot: str, work: search.Work, times: int) -> list[sea
 
 def find(program: Program, passes: int = 3, hold_us: int = 20000, at_once: int = 2) -> Found:
     """Searches the program. When nothing is found, the point is removed; else it stays, for the recipe needs it."""
+    program.fits()
     candidates = code.shared(program.file)
     with program.waiting() as source:
         process = code.process(source, program.file, program.path)

@@ -5,6 +5,9 @@
    none: a program that breaks half way, or takes another way, does not hide the rest.
 2. Hold. One fork for each of them, held there once, at the first pass; if none breaks, at the second pass, and so on. A
    race can also happen by chance in a fork that is held somewhere else: only a break that repeats counts.
+   A thread that is held too long may come back when all is over. So if none broke, once more for each, now holding for
+   longer and watching the memory the instruction is about to use: when another thread writes to it, the two change
+   places. The held one goes on at once with what was written, and the writer waits.
 3. Explain. Where it broke, the memory the held instruction was about to use is watched during the hold: who else touches it
    is the other side of the race.
 """
@@ -22,6 +25,8 @@ from .recipe import Recipe
 # Does the work in a machine: how it broke, or nothing when it did not.
 Work = Callable[[machines.Machine], str]
 AGAIN = 5
+# How much longer a thread is held when it may change places with another.
+LONGER = 10
 
 
 @dataclasses.dataclass(frozen=True)
@@ -34,6 +39,7 @@ class Tried:
     errors: int
     ready_s: float
     how: str = ""
+    swaps: int = 0
 
 
 def tried(point: str, boot: str, recipe: Recipe | None, work: Work) -> Tried:
@@ -46,7 +52,7 @@ def tried(point: str, boot: str, recipe: Recipe | None, work: Work) -> Tried:
         how = work(copy)
         counted = monitor.read(copy.monitor)
     return Tried(bool(how), counted.stops, counted.elsewhere, counted.late, counted.stray, counted.errors,
-                 round(ready, 3), how)
+                 round(ready, 3), how, counted.swaps)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -103,22 +109,25 @@ def hold(point: str, boot: str, process: code.Process, covered: Covered, work: W
     the work comes there again."""
     def held(instruction: code.Instruction) -> Try:
         recipe = Recipe(point, process.base + instruction.at, None, covered.space, number, hold_us)
+        if swap:
+            recipe = dataclasses.replace(recipe, hold_us=LONGER * hold_us, watch=instruction.operand(process.base), swap_us=hold_us)
         first = tried(point, boot, recipe, work)
         again = sum(tried(point, boot, recipe, work).broke for _ in range(AGAIN)) if first.broke else 0
         return Try(instruction, recipe, first, again)
 
-    left = covered.came
     with concurrent.futures.ThreadPoolExecutor(at_once) as forks:
-        for number in range(1, passes + 1):
-            later, found = [], False
-            for one in forks.map(held, left):
-                yield one
-                found |= one.repeats()
-                if one.tried.stops:
-                    later.append(one.instruction)
-            if found:
-                return
-            left = later
+        for swap in (False, True):
+            left = [one for one in covered.came if not swap or one.operand(process.base)]
+            for number in range(1, passes + 1):
+                later, found = [], False
+                for one in forks.map(held, left):
+                    yield one
+                    found |= one.repeats()
+                    if one.tried.stops:
+                        later.append(one.instruction)
+                if found:
+                    return
+                left = later
 
 
 @dataclasses.dataclass(frozen=True)

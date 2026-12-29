@@ -46,12 +46,22 @@ class Program:
     def path(self) -> str:
         return f"/{pathlib.Path(self.file).name}"
 
-    @contextlib.contextmanager
-    def waiting(self) -> Iterator[machines.Machine]:
-        """A machine in which the program is in memory and has not begun."""
+    def fits(self) -> None:
+        """Refuses a file that cannot be searched."""
+        with open(self.file, "rb") as file:
+            head = file.read(64)
+        if head[:4] != b"\x7fELF" or head[4:6] != b"\2\1" or head[18:20] != b"\x3e\0":
+            raise ValueError(f"{self.file} is not a program for Linux on x86-64")
+        for file in self.files:
+            if not pathlib.Path(file).is_file():
+                raise ValueError(f"{file} is not a file")
         if not self.waits and "INTERP" not in subprocess.run(["readelf", "-lW", self.file], capture_output=True, text=True, check=True).stdout:
             raise ValueError(f"{self.file} is linked statically, so nothing can keep it before its main: let it wait for {GO} "
                              "itself and say --waits")
+
+    @contextlib.contextmanager
+    def waiting(self) -> Iterator[machines.Machine]:
+        """A machine in which the program is in memory and has not begun."""
         disk = machines.made("disk", "from-image", f"docker.io/library/{self.image}" if "/" not in self.image else self.image)["id"]
         machines.vx("disk", "wait", disk)
         with machines.machine(disk, "--cpus", "2", "--memory", self.memory, "--", "sleep", "86400") as source, \

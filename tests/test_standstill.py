@@ -38,6 +38,9 @@ class Tests(unittest.TestCase):
             recipe.save(path := pathlib.Path(folder) / "recipe.json")
             self.assertEqual(Recipe.load(path), recipe)
         self.assertEqual(recipe.order(), "arm at=401d9a cpu=0 space=5000 pass=3 stops=1 hold=7")
+        swaps = Recipe("pnt_1", 0x401D9A, None, 0x5000, watch="0:7:-:1:8", swap_us=5)
+        self.assertEqual(swaps.order(), "arm at=401d9a space=5000 pass=1 stops=1 hold=20000 watch=0:7:-:1:8 swap=5")
+        self.assertEqual(swaps.order("99:-:-:1:8"), "arm at=401d9a space=5000 pass=1 stops=1 hold=20000 watch=99:-:-:1:8 swap=5")
 
     def test_what_a_monitor_counted(self):
         counted = monitor.Counted.parse("stops=1 early=2 elsewhere=3 late=0 stray=0 errors=0 spaces=5000,6000")
@@ -138,6 +141,19 @@ class Tests(unittest.TestCase):
             self.assertEqual([t.recipe.passes for t in tries if t.tried.broke], [2] if breaks else [])
         self.assertEqual(asked[6:], [(2, 3), (3, 3)])
 
+    def test_when_no_hold_breaks_it_the_threads_change_places(self):
+        def tried(point, boot, recipe, work):
+            return search.Tried(bool(recipe.at == 0x4002 and recipe.swap_us), int(recipe.passes == 1), 0, 0, 0, 0, 0.1)
+
+        # Of the last it is not known what memory it uses.
+        program = [code.Instruction(1, "mov %eax,(%rdi)"), code.Instruction(2, "mov 0x8(%rbx),%rdi"), code.Instruction(3, "mov %fs:0x8(%rax),%rdi")]
+        with mock.patch.object(search, "tried", tried):
+            tries = list(search.hold("p", "b", code.Process(7, 0x4000, {}), search.Covered(3, 3, 0x5000, program), lambda copy: ""))
+        asked = [(t.recipe.at - 0x4000, t.recipe.passes, t.recipe.hold_us, t.recipe.watch, t.recipe.swap_us) for t in tries]
+        self.assertEqual(asked, [(1, 1, 20000, "", 0), (2, 1, 20000, "", 0), (3, 1, 20000, "", 0), (1, 2, 20000, "", 0), (2, 2, 20000, "", 0),
+                                 (3, 2, 20000, "", 0), (1, 1, 200000, "0:7:-:1:4", 20000), (2, 1, 200000, "8:3:-:1:8", 20000)])
+        self.assertEqual([t.repeats() for t in tries], [False] * 7 + [True])
+
     def test_a_break_that_does_not_repeat_is_by_chance_and_does_not_end_the_search(self):
         held = []
 
@@ -214,6 +230,13 @@ class Tests(unittest.TestCase):
                         mock.patch.object(command.machines, "boot_disk", lambda point: "b"):
                     self.assertEqual(command.main(["replay", out, "--times", "2"]), status)
                 self.assertEqual((asked[-1][0], asked[-1][1], asked[-1][3]), (recipe, "b", 2))
+            # What is no recipe, and what goes wrong in any way, is never told as a race.
+            pathlib.Path(out).write_text("{}")
+            for words in (["replay", out], ["find", out], ["find", f"{folder}/none"]):
+                with mock.patch("sys.stderr"):
+                    self.assertEqual(command.run(words), 2)
+            with mock.patch.object(command, "find", side_effect=KeyError("x")), mock.patch("sys.stderr"):
+                self.assertEqual(command.run(["find", out]), 2)
         # Nothing found: nothing saved, and status 0.
         nothing = find.Found("pnt_1", "b", [at], found.covered, [fine], [search.Try(at, recipe, fine)], 1.0, None, None, [])
         with mock.patch.object(command, "find", lambda *words: nothing), mock.patch("builtins.print"):

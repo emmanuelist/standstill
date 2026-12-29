@@ -8,6 +8,8 @@ bitmaps         CRoaring 5.1.1, unchanged: https://github.com/RoaringBitmap/CRoa
 bitmaps-fixed   the same with CRoaring 5.2.0, where it is fixed: nothing should break
 pools           C-Thread-Pool as of 2b56942, unchanged, with a malloc that cuts off freed memory
 pools-fixed     the same with guest/pools-fix.patch: nothing should break
+pbzip2          pbzip2 0.9.4, the whole program, unchanged: its queue is deleted while a consumer still uses it
+pbzip2-fixed    the same with pbzip2 1.1.13, where it is fixed: nothing should break
 """
 
 from __future__ import annotations
@@ -37,12 +39,12 @@ def as_the_source_says(target: Target, program: str, candidates: list[code.Instr
     if target.name == "bitmaps":
         return bool(broke) and all(CLONE & {function for function, _ in code.source(program, one.instruction.at)}
                                    for one in broke)
-    if target.name == "pools":
+    if target.name in ("pools", "pbzip2"):
         return bool(broke)
     return not broke
 
 
-OTHER_SIDE = {"shop": {"sell"}, "bitmaps": {"shared_container_free", "container_free"}, "pools": {"thpool_destroy"}}
+OTHER_SIDE = {"shop": {"sell"}, "bitmaps": {"shared_container_free", "container_free"}, "pools": {"thpool_destroy"}, "pbzip2": {"queueDelete"}}
 
 
 def main() -> int:
