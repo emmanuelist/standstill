@@ -1,0 +1,46 @@
+patching file thpool.c
+Hunk #1 succeeded at 250 (offset 12 lines).
+shop: warns at 2 places, ended with status 66 in 10 of 10 runs
+  10 of 10  sell shop.c:24
+   4 of 10  sell shop.c:25
+bitmaps: warns at 2 places, ended with status 66 in 10 of 10 runs
+  10 of 10  shared_container_free roaring.c:9084
+  10 of 10  roaring_free roaring.c:14111
+bitmaps-fixed: warns at 2 places, ended with status 66 in 10 of 10 runs
+  10 of 10  roaring_free roaring.c:14112
+  10 of 10  shared_container_free roaring.c:9085
+pools: warns at 11 places, ended with status 66 in 10 of 10 runs
+  10 of 10  thpool_destroy thpool.c:240
+  10 of 10  bsem_init thpool.c:533
+  10 of 10  thpool_init thpool.c:188
+  10 of 10  bsem_reset thpool.c:539
+  10 of 10  thpool_destroy thpool.c:260
+  10 of 10  thpool_destroy thpool.c:233
+   9 of 10  thpool_wait thpool.c:218
+   7 of 10  jobqueue_clear thpool.c:449
+   7 of 10  jobqueue_clear thpool.c:446
+   5 of 10  jobqueue_pull thpool.c:501
+   1 of 10  jobqueue_pull thpool.c:496
+pools-fixed: warns at 7 places, ended with status 66 in 10 of 10 runs
+  10 of 10  thpool_destroy thpool.c:240
+  10 of 10  thpool_destroy thpool.c:233
+   9 of 10  thpool_init thpool.c:188
+   9 of 10  thpool_wait thpool.c:218
+   5 of 10  jobqueue_pull thpool.c:505
+   1 of 10  jobqueue_pull thpool.c:500
+   1 of 10  thread_do thpool.c:372
+pbzip2: warns at 10 places, ended with status 66 in 10 of 10 runs
+  10 of 10  main pbzip2.cpp:1902
+  10 of 10  fileWriter(void*) pbzip2.cpp:716
+  10 of 10  consumer(void*) pbzip2.cpp:897
+  10 of 10  queueDelete(queue*) pbzip2.cpp:1046
+  10 of 10  consumer(void*) pbzip2.cpp:966
+  10 of 10  queueDelete(queue*) pbzip2.cpp:1048
+  10 of 10  consumer(void*) pbzip2.cpp:895
+  10 of 10  consumer(void*) pbzip2.cpp:919
+  10 of 10  fileWriter(void*) pbzip2.cpp:704
+   3 of 10  consumer(void*) pbzip2.cpp:890
+pbzip2-fixed: no warning, ended with status 0 in 10 of 10 runs
+bitmaps: 2 functions are warned of in the fixed version too: roaring_free, shared_container_free
+pools: 4 functions are warned of in the fixed version too: jobqueue_pull, thpool_destroy, thpool_init, thpool_wait
+pbzip2: 0 functions are warned of in the fixed version too: 

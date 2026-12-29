@@ -1,0 +1,9 @@
+model name	: Intel(R) Xeon(R) 6975P-C
+by itself: 0 of 100 runs of 1000 rounds broke
+no hold: 0 of 10 forks broke
+cover: 9980 instructions may touch shared memory, 9980 were watched in one fork, the work came by 150, in 2 forks of which 0 broke (0.6 s)
+searched in 123.7 s: held at 704, 0 broke and did again, 0 broke by chance
+PASS no fork without a hold broke
+PASS every instruction asked for was watched
+PASS what broke is what the source says can
+PASS no stray stops and no errors

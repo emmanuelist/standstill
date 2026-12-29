@@ -1,0 +1,22 @@
+model name	: AMD EPYC 7763 64-Core Processor
+by itself: 0 of 100 runs of 100 rounds broke
+no hold: 0 of 10 forks broke
+cover: 180 instructions may touch shared memory, 180 were watched in one fork, the work came by 133, in 2 forks of which 0 broke (0.7 s)
+BROKE pass 2   1ac0 call 1310 <pthread_mutex_unlock@plt>, and 5 of 5 again: it died of SIGSEGV, saying 'Segmentation fault'
+        thread_do thpool.c:403
+searched in 55.7 s: held at 260, 1 broke and did again, 0 broke by chance
+the race, on the 8 bytes at 0x7f8a2b6a6010:
+  held   call 1310 <pthread_mutex_unlock@plt>
+         thread_do thpool.c:403
+  other  movb $0xdf,(%rdx) (3984 us after the hold began)
+         free guard.c:27
+         main pools.c:31, calling thpool_destroy
+         _start ??:?
+recipe arm at=56166b4eaac0 space=2757000 pass=2 stops=1 hold=20000
+replayed: 20 of 20 broke
+PASS no fork without a hold broke
+PASS every instruction asked for was watched
+PASS what broke is what the source says can
+PASS no stray stops and no errors
+PASS the other side of the race is what the source says it is
+PASS the recipe broke at least 19 of 20 forks

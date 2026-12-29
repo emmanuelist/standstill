@@ -1,0 +1,23 @@
+model name	: Intel(R) Xeon(R) 6975P-C
+by itself: 0 of 100 runs of 1000 rounds broke
+no hold: 0 of 10 forks broke
+cover: 56 instructions may touch shared memory, 56 were watched in one fork, the work came by 38, in 3 forks of which 0 broke (0.9 s)
+BROKE pass 1   15be mov 0x2a8c(%rip),%eax # 4050 <stock>, and 5 of 5 again: it ended with status 1, saying 'rounds=1 sold_twice=1'
+        sell shop.c:25
+BROKE pass 1   15ca mov %eax,0x2a80(%rip) # 4050 <stock>, and 5 of 5 again: it ended with status 1, saying 'rounds=1 sold_twice=1'
+        sell shop.c:25
+searched in 8.0 s: held at 38, 2 broke and did again, 0 broke by chance
+the race, on the 4 bytes at 0x5638dad35050:
+  held   mov 0x2a8c(%rip),%eax # 4050 <stock>
+         sell shop.c:25
+  other  mov %eax,0x2a80(%rip) # 4050 <stock> (290 us after the hold began)
+         sell shop.c:25
+         second shop.c:56, calling sell
+recipe arm at=5638dad325be space=2646000 pass=1 stops=1 hold=20000
+replayed: 20 of 20 broke
+PASS no fork without a hold broke
+PASS every instruction asked for was watched
+PASS what broke is what the source says can
+PASS no stray stops and no errors
+PASS the other side of the race is what the source says it is
+PASS the recipe broke at least 19 of 20 forks

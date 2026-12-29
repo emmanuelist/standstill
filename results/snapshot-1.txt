@@ -1,0 +1,21 @@
+model name	: Intel(R) Xeon(R) 6975P-C
+point pnt_00979a87677b921d58d0, the shop's address space 0x2272000
+no hold: 0 of 10 forks broke
+  -   401d90 endbr64                                      stops=1 elsewhere=0
+  -   401d94 mov 0xc3d36(%rip),%eax # 4c5ad0 <stock>      stops=1 elsewhere=0
+BROKE 401d9a test %eax,%eax                               stops=1 elsewhere=0
+BROKE 401d9c jle 401dbe <sell+0x2e>                       stops=1 elsewhere=0
+BROKE 401d9e mov 0xc3d2c(%rip),%eax # 4c5ad0 <stock>      stops=1 elsewhere=0
+BROKE 401da4 movslq %edi,%rdi                             stops=1 elsewhere=0
+BROKE 401da7 sub $0x1,%eax                                stops=1 elsewhere=0
+BROKE 401daa mov %eax,0xc3d20(%rip) # 4c5ad0 <stock>      stops=1 elsewhere=0
+  -   401db0 lea 0xc3d11(%rip),%rax # 4c5ac8 <sold>       stops=1 elsewhere=0
+  -   401db7 movl $0x1,(%rax,%rdi,4)                      stops=1 elsewhere=0
+  -   401dbe ret                                          stops=1 elsewhere=0
+recipe arm at=401d9a cpu=0 space=2272000 pass=1 stops=1 hold=20000
+replayed: 20 of 20 broke
+41 forks, ready and armed in 0.05 s at the median
+PASS no fork without a hold broke
+PASS forks broke exactly where the code says they can
+PASS the recipe broke at least 19 of 20 forks
+PASS no stray stops and no errors

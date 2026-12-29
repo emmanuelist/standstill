@@ -1,0 +1,9 @@
+model name	: AMD EPYC 9V74 80-Core Processor
+by itself: 0 of 100 runs of 1 rounds broke
+no hold: 0 of 10 forks broke
+cover: 1875 instructions may touch shared memory, 1875 were watched in one fork, the work came by 268, in 2 forks of which 0 broke (0.9 s)
+searched in 349.1 s: held at 1134, 0 broke and did again, 0 broke by chance
+PASS no fork without a hold broke
+PASS every instruction asked for was watched
+PASS what broke is what the source says can
+PASS no stray stops and no errors

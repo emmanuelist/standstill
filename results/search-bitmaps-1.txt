@@ -1,0 +1,37 @@
+model name	: INTEL(R) XEON(R) PLATINUM 8573C
+by itself: 1 of 100 runs of 1000 rounds broke
+no hold: 0 of 10 forks broke
+cover: 9982 instructions may touch shared memory, 9982 were watched in one fork, the work came by 151, in 2 forks of which 0 broke (1.0 s)
+BROKE pass 1  1d301 movzbl (%rsi),%esi, and 5 of 5 again: it died of SIGSEGV, saying 'Segmentation fault'
+        shared_container_extract_copy roaring.c:9074
+BROKE pass 1  1d304 mov (%rdi),%rdi, and 5 of 5 again: it died of SIGSEGV, saying 'Segmentation fault'
+        shared_container_extract_copy roaring.c:9074
+BROKE pass 1   f51d mov 0x4(%rdi),%edi, and 5 of 5 again: it ended with status 1, saying 'rounds=1 wrong=1'
+        array_container_clone roaring.c:7000
+BROKE pass 1   f348 mov %rax,0x8(%rdx), and 5 of 5 again: it died of SIGSEGV, saying 'Segmentation fault'
+        array_container_create_given_capacity roaring.c:6967
+BROKE pass 1   f35b vmovq %xmm0,(%rdx), and 5 of 5 again: it died of SIGSEGV, saying 'Segmentation fault'
+        array_container_create_given_capacity roaring.c:6974
+BROKE pass 1   f531 mov 0x8(%rax),%rdi, and 5 of 5 again: it ended with status 1, saying 'rounds=1 wrong=1'
+        memcpy string_fortified.h:29 < array_container_clone roaring.c:7005
+BROKE pass 1   f539 mov %edx,(%rax), and 5 of 5 again: it ended with status 1, saying 'rounds=1 wrong=1'
+        array_container_clone roaring.c:7003
+BROKE pass 1   f53e call 11f0 <memcpy@plt>, and 5 of 5 again: it ended with status 1, saying 'rounds=1 wrong=1'
+        memcpy string_fortified.h:29 < array_container_clone roaring.c:7005
+searched in 57.4 s: held at 151, 8 broke and did again, 0 broke by chance
+the race, on the 8 bytes at 0x55f2efce4630:
+  held   mov (%rdi),%rdi
+         shared_container_extract_copy roaring.c:9074
+  other  movq $0x0,(%rax) (350 us after the hold began)
+         shared_container_free roaring.c:9084
+         ra_clear_containers roaring.c:14286 < ra_clear roaring.c:14307, calling container_free
+         roaring_bitmap_free roaring.c:15741, calling ra_clear
+         frees bitmaps.c:33, calling roaring_bitmap_free
+recipe arm at=55f2e7ff3301 space=25a1000 pass=1 stops=1 hold=20000
+replayed: 20 of 20 broke
+PASS no fork without a hold broke
+PASS every instruction asked for was watched
+PASS what broke is what the source says can
+PASS no stray stops and no errors
+PASS the other side of the race is what the source says it is
+PASS the recipe broke at least 19 of 20 forks

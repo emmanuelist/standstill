@@ -52,10 +52,10 @@ class Found:
         return sum(one.tried.broke for one in self.tries) - len(self.broke())
 
     def save(self, path: pathlib.Path, program: Program) -> None:
-        """What a replay needs, and what was found."""
+        """What a replay needs, and what was found, without the monitor's own words."""
         path.write_text(json.dumps({
             "recipe": self.recipe.fields(), "check": program.check, "within": program.within,
-            "how": next(one.tried.how for one in self.broke() if one.recipe == self.recipe), "race": self.race and dataclasses.asdict(self.race),
+            "how": next(one.tried.how for one in self.broke() if one.recipe == self.recipe), "race": self.race and {name: value for name, value in dataclasses.asdict(self.race).items() if name != "said"},
         }, indent=2) + "\n")
 
 

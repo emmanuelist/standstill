@@ -1,0 +1,33 @@
+model name	: AMD EPYC 9V74 80-Core Processor
+by itself: 0 of 100 runs of 1 rounds broke
+no hold: 0 of 10 forks broke
+cover: 745 instructions may touch shared memory, 745 were watched in one fork, the work came by 233, in 3 forks of which 0 broke (3.6 s)
+BROKE pass 1   3df0 mov 0x30(%rbx),%rdi, and 5 of 5 again: it died of SIGSEGV, saying 'Segmentation fault'
+        consumer(void*) pbzip2.cpp:889
+BROKE pass 1   3f90 mov 0x30(%rbx),%rdi, and 5 of 5 again: it died of SIGSEGV, saying 'Segmentation fault'
+        consumer(void*) pbzip2.cpp:897
+by chance pass 1   3f94 call 2490 <pthread_mutex_unlock@plt>, and 1 of 5 again: it died of SIGSEGV, saying 'Segmentation fault'
+        consumer(void*) pbzip2.cpp:897
+by chance pass 1   3bce mov 0x8(%rax),%edx, and 2 of 5 again: it died of SIGSEGV, saying 'Segmentation fault'
+        fileWriter(void*) pbzip2.cpp:704
+BROKE pass 1   3f5d call 2490 <pthread_mutex_unlock@plt>, and 5 of 5 again: it died of SIGSEGV, saying 'Segmentation fault'
+        consumer(void*) pbzip2.cpp:967
+BROKE pass 1   3f6b mov 0x519e(%rip),%rdi # 9110 <MemMutex>, and 5 of 5 again: it died of SIGSEGV, saying 'Segmentation fault'
+        consumer(void*) pbzip2.cpp:971
+by chance pass 1   3f7f mov 0x518a(%rip),%rdi # 9110 <MemMutex>, and 1 of 5 again: it died of SIGSEGV, saying 'Segmentation fault'
+        consumer(void*) pbzip2.cpp:974
+searched in 440.4 s: held at 713, 4 broke and did again, 3 broke by chance
+the race, on the 8 bytes at 0x558f3684d0f0:
+  held   mov 0x30(%rbx),%rdi
+         consumer(void*) pbzip2.cpp:889
+  other  movq $0x0,0x30(%rbx) (53177 us after the hold began)
+         queueDelete(queue*) pbzip2.cpp:1048
+         main pbzip2.cpp:1912, calling queueDelete(queue*)
+recipe arm at=558f0fd65df0 space=279c000 pass=1 stops=1 hold=200000 watch=30:3:-:1:8 swap=20000
+replayed: 20 of 20 broke
+PASS no fork without a hold broke
+PASS every instruction asked for was watched
+PASS what broke is what the source says can
+PASS no stray stops and no errors
+PASS the other side of the race is what the source says it is
+PASS the recipe broke at least 19 of 20 forks

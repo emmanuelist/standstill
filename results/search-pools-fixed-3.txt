@@ -1,0 +1,11 @@
+model name	: Intel(R) Xeon(R) 6975P-C
+patching file thpool.c
+Hunk #1 succeeded at 250 (offset 12 lines).
+by itself: 0 of 100 runs of 100 rounds broke
+no hold: 0 of 10 forks broke
+cover: 182 instructions may touch shared memory, 182 were watched in one fork, the work came by 126, in 2 forks of which 0 broke (0.6 s)
+searched in 125.7 s: held at 663, 0 broke and did again, 0 broke by chance
+PASS no fork without a hold broke
+PASS every instruction asked for was watched
+PASS what broke is what the source says can
+PASS no stray stops and no errors
