@@ -7,6 +7,7 @@ shop            the race planted in guest/shop.c
 bitmaps         CRoaring 5.1.1, unchanged: https://github.com/RoaringBitmap/CRoaring/issues/876
 bitmaps-fixed   the same with CRoaring 5.2.0, where it is fixed: nothing should break
 pools           C-Thread-Pool as of 2b56942, unchanged, with a malloc that cuts off freed memory
+pools-fixed     the same with guest/pools-fix.patch: nothing should break
 """
 
 from __future__ import annotations

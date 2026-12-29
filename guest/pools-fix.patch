@@ -1,0 +1,11 @@
+--- a/thpool.c
++++ b/thpool.c
+@@ -238,4 +238,8 @@
+ 	}
+ 
++	/* The last thread may still be about to unlock it */
++	pthread_mutex_lock(&thpool_p->thcount_lock);
++	pthread_mutex_unlock(&thpool_p->thcount_lock);
++
+ 	/* Job queue cleanup */
+ 	jobqueue_destroy(&thpool_p->jobqueue);

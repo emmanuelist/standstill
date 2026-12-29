@@ -49,6 +49,8 @@ const RESUME: u64 = 1 << 16;
 /// The bits of CR3 that say which address space it is: the lower ones are
 /// the PCID, which the guest may give anew.
 const SPACE: u64 = 0x000f_ffff_ffff_f000;
+/// CR4.LA57: the guest's page tables have five levels, not four.
+const FIVE_LEVELS: u64 = 1 << 12;
 /// Address spaces remembered at most.
 const MOST_SPACES: usize = 64;
 /// The breakpoint instruction, and the number of the exception it raises.
@@ -738,25 +740,39 @@ fn after(since: Instant, when: Instant) -> i128 {
 
 /// The words at the top of the processor's stack, as far as they are in memory.
 fn stack(state: &State, vcpu: &VcpuFd) -> Vec<u64> {
-    let (Some(memory), Ok(regs)) = (&state.memory, vcpu.get_regs()) else {
+    let (Some(memory), Ok(regs), Ok(special)) = (&state.memory, vcpu.get_regs(), vcpu.get_sregs())
+    else {
         return Vec::new();
     };
-    let mut page = None;
-    let mut words = Vec::new();
-    for at in (0..WORDS).map(|number| (regs.rsp & !7).wrapping_add(number * 8)) {
-        if page.is_none_or(|(its, _)| its != at >> 12) {
-            page = match vcpu.translate_gva(at) {
-                Ok(found) if found.valid != 0 => Some((at >> 12, found.physical_address >> 12)),
-                _ => break,
-            };
+    let levels = if special.cr4 & FIVE_LEVELS != 0 { 5 } else { 4 };
+    (0..WORDS)
+        .map_while(|number| {
+            let at = (regs.rsp & !7).wrapping_add(number * 8);
+            let physical = physical(memory, special.cr3, levels, at)?;
+            memory.read_obj(GuestAddress(physical)).ok()
+        })
+        .collect()
+}
+
+/// Where the guest's page tables put `at`.
+fn physical(memory: &GuestMemoryMmap, cr3: u64, levels: u32, at: u64) -> Option<u64> {
+    let mut table = cr3 & SPACE;
+    for level in (0..levels).rev() {
+        let shift = 12 + 9 * level;
+        let entry: u64 = memory
+            .read_obj(GuestAddress(table + (at >> shift & 511) * 8))
+            .ok()?;
+        if entry & 1 == 0 {
+            return None;
         }
-        let Some((_, physical)) = page else { break };
-        match memory.read_obj::<u64>(GuestAddress(physical << 12 | at & 0xfff)) {
-            Ok(word) => words.push(word),
-            Err(_) => break,
+        // A page of 1 GiB or 2 MiB.
+        if (level == 1 || level == 2) && entry & 1 << 7 != 0 {
+            let within = (1 << shift) - 1;
+            return Some(entry & SPACE & !within | at & within);
         }
+        table = entry & SPACE;
     }
-    words
+    Some(table | at & 0xfff)
 }
 
 /// The processor came to a breakpoint instruction. It has not run it, and runs
@@ -822,6 +838,31 @@ mod tests {
         assert!(!holding.is(Some(0x5000), Some(0x8ff0)));
         assert!(!holding.is(Some(0x6000), Some(0x7ff0)));
         assert!(!holding.is(Some(0x5000), None));
+    }
+
+    #[test]
+    fn an_address_is_found_by_the_guest_s_page_tables() {
+        let memory =
+            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x10000)]).expect("some memory");
+        let put = |at: u64, entry: u64| memory.write_obj(entry, GuestAddress(at)).expect("room");
+        let at = 0x7f12_3456_7abc_u64;
+        let index = |level: u32| (at >> (12 + 9 * level) & 511) * 8;
+        put(0x1000 + index(3), 0x2000 | 7);
+        put(0x2000 + index(2), 0x3000 | 7);
+        put(0x3000 + index(1), 0x4000 | 7);
+        // The bit that forbids running what is there is no part of the address.
+        put(0x4000 + index(0), 1 << 63 | 0x9000 | 7);
+        assert_eq!(physical(&memory, 0x1abc, 4, at), Some(0x9abc));
+        assert_eq!(physical(&memory, 0x1abc, 4, at + 0x1000), None);
+        put(0x5000 + index(4), 0x1000 | 7);
+        assert_eq!(physical(&memory, 0x5000, 5, at), Some(0x9abc));
+        put(0x3000 + index(1), 0x4000_0000 | 1 << 7 | 7);
+        assert_eq!(
+            physical(&memory, 0x1000, 4, at),
+            Some(0x4000_0000 | at & 0x1f_ffff)
+        );
+        put(0x3000 + index(1), 0);
+        assert_eq!(physical(&memory, 0x1000, 4, at), None);
     }
 
     #[test]

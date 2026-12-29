@@ -34,6 +34,7 @@ class Target:
     # A library that is fetched, unchanged: where from, and its name there without .c and .h.
     library: tuple[str, str] | None = None
     rounds: int = 1000
+    patch: str | None = None
 
     def build(self, *flags: str) -> str:
         more: list[str] = []
@@ -45,6 +46,8 @@ class Target:
                 subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", folder / file, f"{source}/{file}"], check=True)
                 if hashlib.sha256((folder / file).read_bytes()).hexdigest() != DIGESTS[f"{source}/{file}"]:
                     raise RuntimeError(f"{folder / file} is not the file that was asked for")
+            if self.patch:
+                subprocess.run(["patch", "-d", folder, "-p1", "-i", pathlib.Path(self.patch).absolute()], check=True)
             more = [f"-I{folder}", str(folder / f"{name}.c")]
         subprocess.run(["gcc", "-O2", "-g", "-pthread", *flags, "-o", self.name, *self.sources, *more], check=True)
         return self.name
@@ -89,4 +92,5 @@ TARGETS = {target.name: target for target in (
     Target("bitmaps", ("guest/bitmaps.c",), _counts, (f"{ROARING}/v5.1.1", "roaring")),
     Target("bitmaps-fixed", ("guest/bitmaps.c",), _counts, (f"{ROARING}/v5.2.0", "roaring")),
     Target("pools", ("guest/pools.c", "guest/guard.c"), _counts, (POOL, "thpool"), 100),
+    Target("pools-fixed", ("guest/pools.c", "guest/guard.c"), _counts, (POOL, "thpool"), 100, "guest/pools-fix.patch"),
 )}

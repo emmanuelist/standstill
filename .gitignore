@@ -4,6 +4,7 @@ src/
 /bitmaps
 /bitmaps-fixed
 /pools
+/pools-fixed
 /fetched/
 cluster.toml
 .virtax-state/
