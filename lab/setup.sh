@@ -37,6 +37,9 @@ sudo systemctl start virtax-worker
 export PATH="$HOME/.local/bin:$PATH"
 key=$(cat .virtax-state/api-key)
 export VIRTAX_API=$addr VIRTAX_API_KEY=$key
+# For a shell of one's own: . .virtax-state/env
+printf 'export PATH="$HOME/.local/bin:$PATH" VIRTAX_API=%s VIRTAX_API_KEY=%s\n' "$addr" "$key" > .virtax-state/env
+chmod 600 .virtax-state/env
 if [ -n "${GITHUB_ENV:-}" ]; then
     echo "::add-mask::$key"
     printf 'VIRTAX_API=%s\nVIRTAX_API_KEY=%s\n' "$addr" "$key" >> "$GITHUB_ENV"

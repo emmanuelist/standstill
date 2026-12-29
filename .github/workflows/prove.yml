@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s tests -v
   monitor:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
       CARGO_PROFILE_RELEASE_LTO: "off"
@@ -24,17 +24,10 @@ jobs:
         id: built
         with:
           path: built
-          key: monitor-0.1.26-${{ hashFiles('monitor/**') }}
+          key: monitor-0.1.26-${{ hashFiles('monitor/**', 'lab/build.sh') }}
       - name: Build the monitor from virtax's source
         if: steps.built.outputs.cache-hit != 'true'
-        run: |
-          git clone -q --depth 1 --branch v0.1.26 https://github.com/boxd-sh/virtax src
-          python3 monitor/apply.py src
-          cd src
-          ./setup --release
-          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH" VIRTAX_RELEASE=0.1.26 VIRTAX_COMMIT=$(git rev-parse HEAD)
-          cargo build --release --locked --package virtax-vmm --bin virtax-vmm
-          install -D target/release/virtax-vmm ../built/virtax-vmm
+        run: lab/build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: monitor
@@ -86,6 +79,18 @@ jobs:
           set -- ${{ matrix.lab }}
           python3 "lab/$1.py" "${@:2}"
           if [ -f found.json ]; then python3 -m standstill replay found.json --times 5; fi
+      - name: What the README says to run
+        if: matrix.lab == 'snapshot'
+        run: |
+          . .virtax-state/env
+          gcc -O2 -g -pthread -o shop guest/shop.c
+          found=0; python3 -m standstill find ./shop 1 || found=$?
+          [ "$found" = 1 ]
+          python3 -m standstill replay found.json --times 5
+          # The same with a check of its own, and one under which nothing is broken.
+          found=0; python3 -m standstill find --check 'grep -q sold_twice=0' ./shop 1 || found=$?
+          [ "$found" = 1 ]
+          python3 -m standstill find --passes 1 --check true ./shop 1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
