@@ -59,7 +59,7 @@ def explained(program: str, process: code.Process, boot: str, broke: list[search
             other = [touch.instruction.at] if touch.instruction else []
             race = {"held": one.instruction.text, "held_in": told(program, one.instruction.at), "writes": one.instruction.writes(),
                     "memory": hex(found.memory), "bytes": found.size, "broke": found.broke,
-                    "other": touch.instruction.text if touch.instruction else touch.file, "other_writes": touch.writes(), "after_us": touch.after_us,
+                    "other": touch.instruction.text if touch.instruction else touch.file, "other_writes": touch.writes(), "after_us": touch.after_us, "said": found.said, "base": hex(process.base),
                     "other_in": [told(program, at) for at in other + list(touch.callers[:4])]}
             print(f"the race, on the {found.size} bytes at {found.memory:#x}:\n  held   {race['held']}\n         {race['held_in']}\n"
                   f"  other  {race['other']} ({touch.after_us} us after the hold began)")

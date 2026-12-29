@@ -140,6 +140,8 @@ class Explained:
     size: int
     broke: bool
     touches: list[Touch]
+    # What the monitor said, as it said it.
+    said: str
 
 
 def touches(line: str, process: code.Process, program: list[code.Instruction], space: int) -> list[Touch]:
@@ -186,5 +188,5 @@ def explain(one: Try, boot: str, process: code.Process, program: list[code.Instr
             return None
         if ":-:-:" in operand:
             return Explained(int(fields["at"], 16), int(fields["size"]), broke,
-                             touches(said, process, program, one.recipe.space))
+                             touches(said, process, program, one.recipe.space), said)
         operand = fixed
