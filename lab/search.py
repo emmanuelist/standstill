@@ -48,21 +48,18 @@ def told(program: str, at: int) -> str:
 
 
 def explained(program: str, process: code.Process, boot: str, broke: list[search.Try], target: Target) -> dict | None:
-    """Both sides of the race: the first instruction that broke and whose memory another processor wrote during the hold, or
-    that writes what another read."""
+    """Both sides of the race: the first instruction that broke for which another processor is known to have raced with it."""
     instructions = code.every(program)
     for one in broke:
         found = search.explain(one, boot, process, instructions, target.work)
-        for touch in found.touches if found else []:
-            if not one.instruction.writes() and touch.writes() is False:
-                continue
+        if found and (touch := search.other_side(one.instruction, found.touches)):
             other = [touch.instruction.at] if touch.instruction else []
             race = {"held": one.instruction.text, "held_in": told(program, one.instruction.at), "writes": one.instruction.writes(),
                     "memory": hex(found.memory), "bytes": found.size, "broke": found.broke,
-                    "other": touch.instruction.text if touch.instruction else touch.file, "other_writes": touch.writes(),
+                    "other": touch.instruction.text if touch.instruction else touch.file, "other_writes": touch.writes(), "after_us": touch.after_us,
                     "other_in": [told(program, at) for at in other + list(touch.callers[:4])]}
             print(f"the race, on the {found.size} bytes at {found.memory:#x}:\n  held   {race['held']}\n         {race['held_in']}\n"
-                  f"  other  {race['other']}")
+                  f"  other  {race['other']} ({touch.after_us} us after the hold began)")
             for where in race["other_in"]:
                 print(f"         {where}", flush=True)
             return race
@@ -89,7 +86,7 @@ def main() -> int:
     began = time.monotonic()
     covered = search.cover(point, boot, process, candidates, target.work)
     print(f"cover: {len(candidates)} instructions may touch shared memory, {covered.placed} were watched in one fork, "
-          f"the work came by {len(covered.came)} ({time.monotonic() - began:.1f} s)", flush=True)
+          f"the work came by {len(covered.came)}, in {covered.runs} forks of which {covered.broke} broke ({time.monotonic() - began:.1f} s)", flush=True)
     tries = []
     for one in search.hold(point, boot, process, covered, target.work):
         tries.append(one)

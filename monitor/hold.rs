@@ -9,7 +9,7 @@
 //!   (1, unless given), `stops` times (no end, unless given), `hold`
 //!   microseconds each. `watch` is memory the instruction uses, as it says it
 //!   itself: a number, a register and a scaled register (`-` for none) to add
-//!   up, and 1, 2, 4 or 8 bytes. Who else touches it during a hold is noted.
+//!   up, and 1, 2, 4 or 8 bytes. Who touches it until the hold ends is noted.
 //!   Said as a number alone, it is watched from the start, and none is missed
 //! - `cover at=<hex>:<hex>:<hex>,...`: puts a breakpoint instruction at each of
 //!   these, said as the address the program knows, the machine's physical one,
@@ -18,9 +18,10 @@
 //!   memory is not kept right
 //! - `off`
 //! - `read`: what was counted since the last `arm` or `cover`
-//! - `touched`: the memory that was watched, and each touch: the address after
-//!   the instruction, the processor, its address space, and what its stack
-//!   held
+//! - `touched`: the processor that was held, the memory that was watched, and
+//!   each touch: the address after the instruction, the processor, its address
+//!   space, how many microseconds after the hold began (less than 0: before),
+//!   and what its stack held
 //! - `covered`: which instructions were come to since the last `cover`, in
 //!   order, each with the processor and the address space that first did
 
@@ -54,7 +55,7 @@ const INT3: u8 = 0xcc;
 const BREAKPOINT: u32 = 3;
 /// The longest the processors are waited on to take on a change.
 const TAKE_ON: Duration = Duration::from_secs(1);
-/// Touches of watched memory noted at most, and words of the stack with each.
+/// Touches of watched memory noted at most, the last ones, and words of the stack with each.
 const MOST_TOUCHES: usize = 32;
 const WORDS: u64 = 96;
 /// DR6: breakpoint 1, the watched memory, was the one.
@@ -133,8 +134,9 @@ impl Watch {
     }
 }
 
-/// Another processor used the watched memory during a hold.
+/// A processor used the watched memory.
 struct Touch {
+    when: Instant,
     after: u64,
     processor: usize,
     space: u64,
@@ -304,8 +306,8 @@ struct State {
     /// What is watched now, and what was last.
     watch: Option<Watch>,
     watched: Option<Watch>,
-    /// The processor that is held now.
-    held: Option<usize>,
+    /// The processor that was held last, and since when.
+    held: Option<(usize, Instant)>,
     touches: Vec<Touch>,
 }
 
@@ -330,6 +332,7 @@ impl State {
         self.spaces.clear();
         self.cover.hits.clear();
         self.watched = None;
+        self.held = None;
         self.touches.clear();
     }
 
@@ -436,16 +439,18 @@ fn obey(line: &str) -> String {
                         .map(|word| format!("{word:x}"))
                         .collect();
                     format!(
-                        "{:x}:{}:{:x}:{}",
+                        "{:x}:{}:{:x}:{}:{}",
                         touch.after,
                         touch.processor,
                         touch.space,
+                        state.held.map_or(0, |(_, since)| after(since, touch.when)),
                         stack.join(".")
                     )
                 })
                 .collect();
+            let held = (state.held).map_or("-".to_owned(), |(held, _)| held.to_string());
             format!(
-                "at={:x} size={} touches={}",
+                "cpu={held} at={:x} size={} touches={}",
                 watched.at,
                 watched.size,
                 touches.join(",")
@@ -571,6 +576,7 @@ pub fn before_run(id: usize, vcpu: &VcpuFd) {
 /// Processor `id` stopped, as `debug` says: holds it there when that is what
 /// was asked for, then lets it go on.
 pub fn stopped(id: usize, vcpu: &VcpuFd, debug: kvm_debug_exit_arch) {
+    let now = Instant::now();
     let at = debug.pc;
     let space = vcpu.get_sregs().ok().map(|special| special.cr3 & SPACE);
     let mut state = lock(&STATE);
@@ -580,9 +586,13 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, debug: kvm_debug_exit_arch) {
     }
     // A watched touch stops after its instruction: nothing is to be skipped.
     if debug.dr6 & WATCHED != 0 && state.watched.is_some() {
-        if state.held.is_some_and(|held| held != id) && state.touches.len() < MOST_TOUCHES {
+        if state.watch.is_some() {
             let stack = stack(&state, vcpu);
+            if state.touches.len() == MOST_TOUCHES {
+                state.touches.remove(0);
+            }
             state.touches.push(Touch {
+                when: now,
                 after: at,
                 processor: id,
                 space: space.unwrap_or(0),
@@ -607,7 +617,7 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, debug: kvm_debug_exit_arch) {
         Some(Came::Held { hold: asked, last }) => {
             state.counted.stops += 1;
             hold = asked;
-            state.held = (!asked.is_zero()).then_some(id);
+            state.held = Some((id, now));
             if let Some(operand) = operand
                 && let Ok(regs) = vcpu.get_regs()
             {
@@ -630,7 +640,6 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, debug: kvm_debug_exit_arch) {
     if !hold.is_zero() {
         std::thread::sleep(hold);
         let mut state = lock(&STATE);
-        state.held = None;
         if state.order.is_none() && state.watch.take().is_some() {
             changed(&state);
         }
@@ -641,6 +650,15 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, debug: kvm_debug_exit_arch) {
     });
     if gone_on.is_err() {
         lock(&STATE).counted.errors += 1;
+    }
+}
+
+/// The microseconds from `since` to `when`, less than 0 when it came before.
+fn after(since: Instant, when: Instant) -> i128 {
+    let micros = |span: Duration| i128::try_from(span.as_micros()).unwrap_or(i128::MAX);
+    match when.checked_duration_since(since) {
+        Some(span) => micros(span),
+        None => -micros(since.duration_since(when)),
     }
 }
 
@@ -716,6 +734,14 @@ mod tests {
         assert_eq!(Operand::parse("404c:-:-:1:3"), None);
         assert_eq!(Operand::parse("404c:16:-:1:4"), None);
         assert_eq!(Operand::parse("404c:-:-:1"), None);
+    }
+
+    #[test]
+    fn a_touch_before_the_hold_is_told_as_less_than_nothing() {
+        let since = Instant::now() + Duration::from_secs(1);
+        assert_eq!(after(since, since + Duration::from_micros(7)), 7);
+        assert_eq!(after(since, since), 0);
+        assert_eq!(after(since, since - Duration::from_micros(30)), -30);
     }
 
     #[test]

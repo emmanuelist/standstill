@@ -14,7 +14,7 @@ class Recipe:
     processor: int | None  # None: whichever comes there
     space: int
     passes: int = 1
-    hold_us: int = 5000
+    hold_us: int = 20000
 
     def order(self, watch: str = "") -> str:
         """The recipe as an order to a machine's monitor: one stop, with memory to watch meanwhile if any."""

@@ -87,12 +87,20 @@ class Tests(unittest.TestCase):
                    code.Instruction(0x1008, "nop", length=1)]
         maps = "5000-7000 r-xp 00001000 fe:00 9 /shop\n8000-9000 r-xp 00000000 fe:00 7 /lib/libc.so.6\n"
         process = code.Process(7, 0x4000, {}, maps)
-        said = "at=404c size=4 touches=5008:1:a000:1.5005.5009,8010:1:a000:5005.77,8010:0:b000:5005,ffffffff81000000:1:a000:"
+        said = ("cpu=0 at=404c size=4 touches=5008:1:a000:-30:1.5005.5009,8010:1:a000:5:5005.77,8010:1:b000:6:5005,"
+                "5008:0:a000:7:5005,ffffffff81000000:1:a000:8:")
         own, libc, kernel = search.touches(said, process, program, 0xA000)
         self.assertEqual((own.instruction, own.callers, own.writes()), (program[1], (0x1000,), True))
         self.assertEqual((libc.instruction, libc.file, libc.callers, libc.writes()), (None, "libc.so.6", (0x1000,), None))
         self.assertEqual((kernel.file, kernel.callers), ("the kernel", ()))
-        self.assertEqual(search.touches("at=0 size=0 touches=", process, program, 0xA000), [])
+        reads, writes = code.Instruction(1, "mov (%rdi),%eax"), code.Instruction(1, "mov %eax,(%rdi)")
+        self.assertIs(search.other_side(reads, [own, libc]), own)
+        self.assertIs(search.other_side(reads, [own, libc], just_before_us=20), libc)
+        self.assertIsNone(search.other_side(reads, [kernel]))
+        look = search.Touch(1, 3, reads, "shop", ())
+        self.assertIsNone(search.other_side(reads, [look]))
+        self.assertIs(search.other_side(writes, [look]), look)
+        self.assertEqual(search.touches("cpu=- at=0 size=0 touches=", process, program, 0xA000), [])
 
     def test_an_instruction_is_found_in_the_machine_s_memory(self):
         maps = ("5500000000-5500001000 r--p 00000000 fe:00 9 /shop\n5500001000-5500003000 r-xp 00001000 fe:00 9 /shop\n"
@@ -124,6 +132,28 @@ class Tests(unittest.TestCase):
             self.assertEqual(max(passes for _, passes in asked), last)
             self.assertEqual([t.recipe.passes for t in tries if t.tried.broke], [2] if breaks else [])
         self.assertEqual(asked[6:], [(2, 3), (3, 3)])
+
+    def test_a_program_that_breaks_while_it_is_covered_does_not_hide_the_rest(self):
+        program = [code.Instruction(at, "", byte=0x8B) for at in (0x1001, 0x1002, 0x1003, 0x1004)]
+        process, orders = code.Process(7, 0, {1: 9}), []
+        # The first run dies after two, the second goes on to the third, the last adds none.
+        runs = iter([("1002:0:5000,1001:1:5000", True), ("1003:0:5000", False), ("", False)])
+
+        def ask(pid, line):
+            if line.startswith("cover "):
+                orders.append(line.count(":8b"))
+                return f"placed={orders[-1]} absent="
+            return f"left=0 stray=0 errors=0 hits={now[0]}"
+
+        def work(copy):
+            now[:] = next(runs)
+            return now[1]
+
+        now = []
+        with mock.patch.object(search.monitor, "ask", ask), mock.patch.object(search.machines, "fork"):
+            covered = search.cover("p", "b", process, program, work)
+        self.assertEqual([i.at for i in covered.came], [0x1002, 0x1001, 0x1003])
+        self.assertEqual((covered.placed, covered.space, covered.runs, covered.broke, orders), (4, 0x5000, 3, 1, [4, 2, 1]))
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("gcc") and shutil.which("sudo"), "needs Linux")
     def test_a_real_process_is_found_with_every_one_of_its_instructions(self):

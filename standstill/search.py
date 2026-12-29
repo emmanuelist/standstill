@@ -1,7 +1,8 @@
 """Finds where a program breaks when it is held there, from nothing but a point, the program and what "broken" is.
 
 1. Cover. In one fork, every instruction that may touch shared memory has a breakpoint, taken away as it is first come to:
-   those that the work comes by are known after one run.
+   those that the work comes by are known after one run. More forks do the same with those not come to yet, until one adds
+   none: a program that breaks half way, or takes another way, does not hide the rest.
 2. Hold. One fork for each of them, held there once, at the first pass; if none breaks, at the second pass, and so on.
 3. Explain. Where it broke, the memory the held instruction was about to use is watched during the hold: who else touches it
    is the other side of the race.
@@ -51,22 +52,34 @@ class Covered:
     placed: int
     space: int
     came: list[code.Instruction]
+    runs: int = 1
+    broke: int = 0
 
 
-def cover(point: str, boot: str, process: code.Process, instructions: list[code.Instruction], work: Work) -> Covered:
+def cover(point: str, boot: str, process: code.Process, instructions: list[code.Instruction], work: Work,
+          runs: int = 6) -> Covered:
     """Which of the instructions the work comes by, in the order it first does, and the program's address space."""
     known = {process.base + instruction.at: instruction for instruction in instructions}
-    places = [place for instruction in instructions if (place := process.place(instruction))]
-    with machines.fork(point, boot) as copy:
-        put = monitor.fields(monitor.ask(copy.monitor, f"cover at={','.join(places)}"))
-        work(copy)
-        said = monitor.fields(monitor.ask(copy.monitor, "covered"))
-    if said["errors"] != "0" or said["stray"] != "0":
-        raise RuntimeError(f"the cover did not go as it should: stray={said['stray']} errors={said['errors']}")
-    hits = [hit.split(":") for hit in said["hits"].split(",") if hit]
-    if len(spaces := {int(space, 16) for _, _, space in hits}) != 1:
+    places = {at: place for at, instruction in known.items() if (place := process.place(instruction))}
+    placed, spaces, came, broke = None, set(), [], 0
+    for run in range(1, runs + 1):
+        with machines.fork(point, boot) as copy:
+            put = monitor.fields(monitor.ask(copy.monitor, f"cover at={','.join(places.values())}"))
+            broke += work(copy)
+            said = monitor.fields(monitor.ask(copy.monitor, "covered"))
+        if said["errors"] != "0" or said["stray"] != "0":
+            raise RuntimeError(f"the cover did not go as it should: stray={said['stray']} errors={said['errors']}")
+        placed = int(put["placed"]) if placed is None else placed
+        hits = [hit.split(":") for hit in said["hits"].split(",") if hit]
+        spaces |= {int(space, 16) for _, _, space in hits}
+        came += [known[int(at, 16)] for at, _, _ in hits]
+        for at, _, _ in hits:
+            del places[int(at, 16)]
+        if not hits or not places:
+            break
+    if len(spaces) != 1:
         raise RuntimeError(f"{len(spaces)} address spaces came by, not one")
-    return Covered(len(instructions), int(put["placed"]), spaces.pop(), [known[int(at, 16)] for at, _, _ in hits])
+    return Covered(len(instructions), placed or 0, spaces.pop(), came, run, broke)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -77,7 +90,7 @@ class Try:
 
 
 def hold(point: str, boot: str, process: code.Process, covered: Covered, work: Work,
-         passes: int = 3, hold_us: int = 5000, at_once: int = 2) -> Iterator[Try]:
+         passes: int = 3, hold_us: int = 20000, at_once: int = 2) -> Iterator[Try]:
     """Holds at each covered instruction, in `at_once` forks side by side; goes to a later pass only while nothing broke and
     the work comes there again."""
     def held(instruction: code.Instruction) -> Try:
@@ -103,6 +116,7 @@ class Touch:
     """The other side: which instruction of the program touched the memory, or which file's code did, and what called it."""
 
     processor: int
+    after_us: int
     instruction: code.Instruction | None
     file: str
     callers: tuple[int, ...]
@@ -120,19 +134,30 @@ class Explained:
 
 
 def touches(line: str, process: code.Process, program: list[code.Instruction], space: int) -> list[Touch]:
-    """What a monitor's `touched` says, in the program's terms. The callers are the return addresses still on the stack: the
+    """What a monitor's `touched` says of the processors that were not held, in the program's terms. The callers are the return addresses still on the stack: the
     nearest are sure to be, one further up may be left from a call that is over."""
     ends = {process.base + one.at + one.length: one for one in program}
-    found = []
-    for touch in filter(None, monitor.fields(line)["touches"].split(",")):
-        after, processor, its, stack = touch.split(":")
-        if int(its, 16) != space:
+    found, said = [], monitor.fields(line)
+    for touch in filter(None, said["touches"].split(",")):
+        after, processor, its, when, stack = touch.split(":")
+        if int(its, 16) != space or processor == said["cpu"]:
             continue
         after = int(after, 16)
         words = (int(word, 16) for word in stack.split(".") if word)
         callers = tuple(ends[word].at for word in words if word in ends and "call" in ends[word].text)
-        found.append(Touch(int(processor), ends.get(after), process.whose(after), callers))
+        found.append(Touch(int(processor), int(when), ends.get(after), process.whose(after), callers))
     return found
+
+
+def other_side(held: code.Instruction, found: list[Touch], just_before_us: int = 200) -> Touch | None:
+    """The first touch that races with the held instruction: one of the two writes, and it came during the hold, or so little
+    before that the held processor was already there: it takes some microseconds from its stop until the hold is noted. One
+    that nothing of the program made is not told: a thread that ends clears up its memory too."""
+    for touch in found:
+        if touch.after_us >= -just_before_us and (touch.instruction or touch.callers) \
+                and (held.writes() or touch.writes() is not False):
+            return touch
+    return None
 
 
 def explain(one: Try, boot: str, process: code.Process, program: list[code.Instruction], work: Work) -> Explained | None:
