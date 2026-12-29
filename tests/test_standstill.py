@@ -63,6 +63,7 @@ class Tests(unittest.TestCase):
             "mov %fs:0x28,%rax": False, "mov 0x18(%rsp),%rax": False, "mov %rax,-0x8(%rbp)": False,
             "call 1190 <pthread_mutex_unlock@plt>": True, "call 15a0 <sell>": False,
             "lea 0x4(%rdi),%rax": False, "nopw 0x0(%rax,%rax,1)": False, "call *0x2fe2(%rip) # 3fc0 <main@plt>": False,
+            "call 2490 <operator delete(void*)@plt>": True, "call 15a0 <queueDelete(queue*)>": False, "test %al,%al": False,
             "mov %rax,%rbx": False, "jmp 1139 <f(int)+0x9>": False,
         }.items():
             self.assertEqual(code.Instruction(1, text).shared(), shared, text)
@@ -102,9 +103,14 @@ class Tests(unittest.TestCase):
         self.assertEqual([one.calls() for one in program], ["free", "", ""])
         self.assertEqual((kernel.file, kernel.callers), ("the kernel", ()))
         reads, writes = code.Instruction(1, "mov (%rdi),%eax"), code.Instruction(1, "mov %eax,(%rdi)")
-        self.assertIs(search.other_side(reads, [own, libc]), own)
-        self.assertIs(search.other_side(reads, [own, libc], just_before_us=20), libc)
+        self.assertIs(search.other_side(reads, [own]), own)
+        self.assertIsNone(search.other_side(reads, [own], just_before_us=20))
+        self.assertIs(search.other_side(reads, [own, libc]), libc)
         self.assertIsNone(search.other_side(reads, [kernel]))
+        # One during the hold is told before one just before it, and of those the last.
+        early, later = (search.Touch(1, when, writes, "shop", ()) for when in (-150, -20))
+        self.assertIs(search.other_side(reads, [early, later, libc]), libc)
+        self.assertIs(search.other_side(reads, [early, later]), later)
         look = search.Touch(1, 3, reads, "shop", ())
         self.assertIsNone(search.other_side(reads, [look]))
         self.assertIs(search.other_side(writes, [look]), look)

@@ -355,8 +355,8 @@ struct Counted {
 
 struct State {
     order: Option<Order>,
-    /// Where the last order was, once it is done.
-    done: Option<u64>,
+    /// Where a thread was held or let go by, once that is over.
+    done: BTreeSet<u64>,
     counted: Counted,
     spaces: BTreeSet<u64>,
     threads: Vec<libc::pthread_t>,
@@ -390,7 +390,7 @@ impl State {
 
     fn begin(&mut self) {
         self.clear();
-        self.done = None;
+        self.done.clear();
         self.counted = Counted::default();
         self.spaces.clear();
         self.cover.hits.clear();
@@ -403,7 +403,7 @@ impl State {
     fn names(&self, at: u64) -> bool {
         self.holding.is_some_and(|holding| holding.at == at)
             || self.order.is_some_and(|order| order.at == at)
-            || self.done == Some(at)
+            || self.done.contains(&at)
     }
 
     fn watch(&mut self, watch: Watch) {
@@ -414,7 +414,7 @@ impl State {
 
 static STATE: Mutex<State> = Mutex::new(State {
     order: None,
-    done: None,
+    done: BTreeSet::new(),
     counted: Counted {
         stops: 0,
         swaps: 0,
@@ -685,6 +685,7 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, debug: kvm_debug_exit_arch) {
                 (state.holding).and_then(|held| held.struck(now, space, stack, at))
             {
                 state.counted.swaps += 1;
+                state.done.insert(at);
                 state.holding = Some(writer);
                 state.watch = None;
                 changed(&state);
@@ -750,7 +751,7 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, debug: kvm_debug_exit_arch) {
             }
             if last {
                 state.order = None;
-                state.done = Some(at);
+                state.done.insert(at);
             }
             if last || operand.is_some() || !hold.is_zero() {
                 changed(&state);
@@ -758,7 +759,7 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, debug: kvm_debug_exit_arch) {
         }
         Some(Came::Early) => state.counted.early += 1,
         Some(Came::Elsewhere) => state.counted.elsewhere += 1,
-        None if state.done == Some(at) => state.counted.late += 1,
+        None if state.done.contains(&at) => state.counted.late += 1,
         None => state.counted.stray += 1,
     }
     drop(state);

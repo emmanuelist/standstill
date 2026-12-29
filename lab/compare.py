@@ -20,36 +20,42 @@ from lab.targets import TARGETS, Whole  # noqa: E402
 RUNS = 10
 
 
-def warned(name: str) -> tuple[str, collections.Counter]:
+def warned(name: str) -> tuple[str, dict]:
     target = TARGETS[name]
     file = pathlib.Path(target.build("-fsanitize=thread")).absolute()
     words = [word.replace("/pbzip2.cpp", f"fetched/{name}/pbzip2.cpp") for word in target.many()] if isinstance(target, Whole) else ["100"]
     places: collections.Counter = collections.Counter()
+    ended: collections.Counter = collections.Counter()
     for _ in range(RUNS):
         # Its shadow memory wants the program where it is without randomised addresses.
-        said = subprocess.run(["setarch", "-R", file, *words], capture_output=True, text=True, timeout=300).stderr
-        if "FATAL" in said:
-            raise RuntimeError(said)
+        done = subprocess.run(["setarch", "-R", file, *words], capture_output=True, text=True, timeout=300)
+        said = done.stderr
+        ended[done.returncode] += 1
+        # 66 is how it ends a program it warned of. Any other end but a good one means that it did not get to look.
+        if done.returncode not in (0, 1, 66) or "FATAL" in said:
+            raise RuntimeError(f"{name} ended with {done.returncode}: {said[-2000:]}")
         places.update({f"{where[2]} {where[1]}" for where in
                        re.finditer(r"^SUMMARY: ThreadSanitizer: .*?([^/ ]+:\d+)(?::\d+)? in (.+)$", said, re.MULTILINE)})
-    return name, places
+    return name, {"places": places, "ended": ended}
 
 
 def main() -> int:
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as runs:
         found = dict(runs.map(warned, TARGETS))
-    for name, places in found.items():
-        print(f"{name}: " + (f"warns at {len(places)} places" if places else "no warning"))
+    for name, of in found.items():
+        places = of["places"]
+        print(f"{name}: " + (f"warns at {len(places)} places" if places else "no warning")
+              + f", ended with status {', '.join(f'{status} in {times}' for status, times in of['ended'].items())} of {RUNS} runs")
         for place, runs_ in places.most_common():
             print(f"  {runs_:2} of {RUNS}  {place}")
     pathlib.Path("compare.json").write_text(json.dumps(found, indent=1) + "\n")
     broken = [name for name in TARGETS if f"{name}-fixed" in TARGETS]
     for name in broken:
-        same = found[name].keys() & found[f"{name}-fixed"].keys()
-        functions = {place.split()[0] for place in found[name]} & {place.split()[0] for place in found[f"{name}-fixed"]}
-        print(f"{name}: {len(same)} places are the same in the fixed version, {len(functions)} functions are: {', '.join(sorted(functions))}")
+        functions = {place.split(":")[0].rsplit(" ", 1)[0] for place in found[name]["places"]} \
+            & {place.split(":")[0].rsplit(" ", 1)[0] for place in found[f"{name}-fixed"]["places"]}
+        print(f"{name}: {len(functions)} functions are warned of in the fixed version too: {', '.join(sorted(functions))}")
     # The comparison is worth nothing if it did not run as it should: it must warn of the race that was planted.
-    return 0 if found["shop"] else 1
+    return 0 if found["shop"]["places"] else 1
 
 
 if __name__ == "__main__":

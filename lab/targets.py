@@ -53,7 +53,9 @@ class Target:
             if self.patch:
                 subprocess.run(["patch", "-d", folder, "-p1", "-i", pathlib.Path(self.patch).absolute()], check=True)
             more = [f"-I{folder}", str(folder / f"{name}.c")]
-        subprocess.run(["gcc", "-O2", "-g", "-pthread", *flags, "-o", self.name, *self.sources, *more], check=True)
+        # guard.c is a malloc of its own; so is what a sanitizer brings.
+        sources = [source for source in self.sources if not (source.endswith("guard.c") and "-fsanitize=thread" in flags)]
+        subprocess.run(["gcc", "-O2", "-g", "-pthread", *flags, "-o", self.name, *sources, *more], check=True)
         return self.name
 
     def program(self) -> Program:

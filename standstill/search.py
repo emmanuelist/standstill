@@ -172,14 +172,14 @@ def touches(line: str, process: code.Process, program: list[code.Instruction], s
 
 
 def other_side(held: code.Instruction, found: list[Touch], just_before_us: int = 200) -> Touch | None:
-    """The first touch that races with the held instruction: one of the two writes, and it came during the hold, or so little
-    before that the held processor was already there: it takes some microseconds from its stop until the hold is noted. One
-    that nothing of the program made is not told: a thread that ends clears up its memory too."""
-    for touch in found:
-        if touch.after_us >= -just_before_us and (touch.instruction or touch.callers) \
-                and (held.writes() is not False or touch.writes() is not False):
-            return touch
-    return None
+    """The first touch during the hold that races with the held instruction: one of the two writes. If there is none, the last
+    one that came so little before that the held processor was already there: it takes some microseconds from its stop until
+    the hold is noted. One that nothing of the program made is not told: a thread that ends clears up its memory too."""
+    racing = [touch for touch in found if (touch.instruction or touch.callers)
+              and (held.writes() is not False or touch.writes() is not False)]
+    during = [touch for touch in racing if touch.after_us >= 0]
+    before = [touch for touch in racing if -just_before_us <= touch.after_us < 0]
+    return during[0] if during else before[-1] if before else None
 
 
 def explain(one: Try, boot: str, process: code.Process, program: list[code.Instruction], work: Work) -> Explained | None:

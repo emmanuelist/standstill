@@ -98,7 +98,7 @@ def parse(listing: str) -> list[Instruction]:
 
 
 def _listing(program: str, *which: str) -> list[Instruction]:
-    return parse(subprocess.run(["objdump", "-d", "--insn-width=16", *which, program],
+    return parse(subprocess.run(["objdump", "-d", "-C", "--insn-width=16", *which, program],
                                 capture_output=True, text=True, check=True).stdout)
 
 
@@ -119,7 +119,7 @@ def shared(program: str) -> list[Instruction]:
 
 def source(program: str, at: int) -> list[tuple[str, str]]:
     """The function and the source line of an instruction, then those it was inlined into, as far as the program tells."""
-    said = subprocess.run(["addr2line", "-i", "-f", "-s", "-e", program, hex(at)],
+    said = subprocess.run(["addr2line", "-i", "-f", "-C", "-s", "-e", program, hex(at)],
                           capture_output=True, text=True, check=True).stdout.splitlines()
     return [(function, re.sub(r" \(discriminator \d+\)", "", line)) for function, line in zip(said[::2], said[1::2])]
 
