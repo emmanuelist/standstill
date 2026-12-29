@@ -1,0 +1,28 @@
+# Records the searches of C-Thread-Pool, as it is and with the fix, on a free runner. Needs a monitor that `prove` has built.
+name: demo
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  record:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: built
+          key: monitor-0.1.26-${{ hashFiles('monitor/**', 'lab/build.sh') }}
+          fail-on-cache-miss: true
+      - run: lab/setup.sh
+      - run: python3 -c 'from lab.targets import TARGETS; [TARGETS[name].build() for name in ("pools", "pools-fixed")]'
+      - run: |
+          python3 lab/record.py demo.cast \
+            'for i in $(seq 100); do ./pools 100 >/dev/null || echo broke; done; echo "100 runs of 100 pools done"' \
+            'python3 -m standstill find ./pools 1' \
+            'python3 -m standstill replay found.json --times 20' \
+            'python3 -m standstill find ./pools-fixed 1'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: demo
+          path: demo.cast
