@@ -185,13 +185,18 @@ struct Counted {
     stops: u64,
     early: u64,
     elsewhere: u64,
-    /// Stops at an instruction no order names any more.
+    /// Stops where the order was already done: another processor came there
+    /// before it had taken that on.
+    late: u64,
+    /// Stops at an instruction no order named.
     stray: u64,
     errors: u64,
 }
 
 struct State {
     order: Option<Order>,
+    /// Where the last order was, once it is done.
+    done: Option<u64>,
     counted: Counted,
     spaces: BTreeSet<u64>,
     threads: Vec<libc::pthread_t>,
@@ -216,6 +221,7 @@ impl State {
 
     fn begin(&mut self) {
         self.clear();
+        self.done = None;
         self.counted = Counted::default();
         self.spaces.clear();
         self.cover.hits.clear();
@@ -224,10 +230,12 @@ impl State {
 
 static STATE: Mutex<State> = Mutex::new(State {
     order: None,
+    done: None,
     counted: Counted {
         stops: 0,
         early: 0,
         elsewhere: 0,
+        late: 0,
         stray: 0,
         errors: 0,
     },
@@ -325,10 +333,11 @@ fn obey(line: &str) -> String {
             let counted = &state.counted;
             let spaces: Vec<String> = state.spaces.iter().map(|at| format!("{at:x}")).collect();
             format!(
-                "stops={} early={} elsewhere={} stray={} errors={} spaces={}",
+                "stops={} early={} elsewhere={} late={} stray={} errors={} spaces={}",
                 counted.stops,
                 counted.early,
                 counted.elsewhere,
+                counted.late,
                 counted.stray,
                 counted.errors,
                 spaces.join(",")
@@ -438,11 +447,13 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, kind: u32, at: u64) {
             hold = asked;
             if last {
                 state.order = None;
+                state.done = Some(at);
                 changed(&state);
             }
         }
         Some(Came::Early) => state.counted.early += 1,
         Some(Came::Elsewhere) => state.counted.elsewhere += 1,
+        None if state.done == Some(at) => state.counted.late += 1,
         None => state.counted.stray += 1,
     }
     drop(state);

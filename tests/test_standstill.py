@@ -38,9 +38,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(recipe.order(), "arm at=401d9a cpu=0 space=5000 pass=3 stops=1 hold=7")
 
     def test_what_a_monitor_counted(self):
-        counted = monitor.Counted.parse("stops=1 early=2 elsewhere=3 stray=0 errors=0 spaces=5000,6000")
+        counted = monitor.Counted.parse("stops=1 early=2 elsewhere=3 late=0 stray=0 errors=0 spaces=5000,6000")
         self.assertEqual((counted.stops, counted.early, counted.spaces), (1, 2, (0x5000, 0x6000)))
-        self.assertEqual(monitor.Counted.parse("stops=0 early=0 elsewhere=0 stray=0 errors=0 spaces=").spaces, ())
+        self.assertEqual(monitor.Counted.parse("stops=0 early=0 elsewhere=0 late=0 stray=0 errors=0 spaces=").spaces, ())
 
     def test_only_monitors_are_found_among_sockets(self):
         sockets = "0: 2 0 10000 1 01 5 @standstill-71\n0: 2 0 0 1 01 6 /run/standstill-9\n0: 2 0 0 1 01 7 @other-3\n"
@@ -81,7 +81,7 @@ class Tests(unittest.TestCase):
         def tried(point, boot, recipe, work):
             asked.append((recipe.at, recipe.passes))
             stops = recipe.passes <= {1: 1, 2: 2, 3: 9}[recipe.at]
-            return search.Tried(recipe.at == breaks and recipe.passes == 2, int(stops), 0, 0, 0, 0.1)
+            return search.Tried(recipe.at == breaks and recipe.passes == 2, int(stops), 0, 0, 0, 0, 0.1)
 
         covered = search.Covered(3, 3, 0x5000, [once, twice, never])
         for breaks, last in {2: 2, 0: 3}.items():
@@ -112,7 +112,8 @@ class Tests(unittest.TestCase):
                     self.assertTrue(process.base)
                     self.assertGreater(len(shared), 20)
                     self.assertTrue(all(process.place(instruction) for instruction in shared))
-                    self.assertTrue(code.line(program, code.of(program, "sell")[1].at).startswith("shop.c:"))
+                    function, line = code.source(program, code.of(program, "sell")[1].at)[0]
+                    self.assertEqual((function, line.split(":")[0]), ("sell", "shop.c"))
                 finally:
                     waits.kill()
 

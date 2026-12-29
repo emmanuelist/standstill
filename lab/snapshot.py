@@ -18,7 +18,7 @@ import sys
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
-from lab import shop  # noqa: E402
+from lab.targets import TARGETS  # noqa: E402
 from standstill import code, machines, monitor  # noqa: E402
 from standstill.recipe import Recipe  # noqa: E402
 from standstill.search import tried  # noqa: E402
@@ -33,7 +33,8 @@ def window(instructions: list[code.Instruction]) -> set[int]:
 
 
 def main() -> int:
-    program = shop.built("-static", "-no-pie")
+    shop = TARGETS["shop"]
+    program = shop.build("-static", "-no-pie")
     instructions = code.of(program, "sell")
     waiting = code.of(program, "waiting")[0].at
     with shop.waiting("busybox:1.37") as source:
@@ -49,12 +50,12 @@ def main() -> int:
     boot = machines.boot_disk(point)
     print(f"point {point}, the shop's address space {space:#x}", flush=True)
 
-    controls = [tried(point, boot, None, shop.opened) for _ in range(CONTROLS)]
+    controls = [tried(point, boot, None, shop.work) for _ in range(CONTROLS)]
     print(f"no hold: {sum(t.broke for t in controls)} of {CONTROLS} forks broke", flush=True)
 
     expected, tries = window(instructions), []
     for instruction in instructions:
-        found = dataclasses.asdict(tried(point, boot, Recipe(point, instruction.at, 0, space), shop.opened))
+        found = dataclasses.asdict(tried(point, boot, Recipe(point, instruction.at, 0, space), shop.work))
         tries.append({"at": hex(instruction.at), "text": instruction.text, "expected": instruction.at in expected} | found)
         print(f"{'BROKE' if found['broke'] else '  -  '} {instruction.at:x} {instruction.text:<44} "
               f"stops={found['stops']} elsewhere={found['elsewhere']}", flush=True)
@@ -63,7 +64,7 @@ def main() -> int:
     if broke := [t for t in tries if t["broke"]]:
         Recipe(point, int(broke[0]["at"], 16), 0, space).save(pathlib.Path("recipe.json"))
         recipe = Recipe.load(pathlib.Path("recipe.json"))
-        replays = [tried(point, boot, recipe, shop.opened) for _ in range(REPLAYS)]
+        replays = [tried(point, boot, recipe, shop.work) for _ in range(REPLAYS)]
     again = sum(t.broke for t in replays)
     every = [dataclasses.asdict(t) for t in controls] + tries + [dataclasses.asdict(t) for t in replays]
     median = statistics.median(t["ready_s"] for t in every)

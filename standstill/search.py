@@ -23,6 +23,7 @@ class Tried:
     broke: bool
     stops: int
     elsewhere: int
+    late: int
     stray: int
     errors: int
     ready_s: float
@@ -37,7 +38,8 @@ def tried(point: str, boot: str, recipe: Recipe | None, work: Work) -> Tried:
         ready = time.monotonic() - began
         broke = work(copy)
         counted = monitor.read(copy.monitor)
-    return Tried(broke, counted.stops, counted.elsewhere, counted.stray, counted.errors, round(ready, 3))
+    return Tried(broke, counted.stops, counted.elsewhere, counted.late, counted.stray, counted.errors,
+                 round(ready, 3))
 
 
 @dataclasses.dataclass(frozen=True)

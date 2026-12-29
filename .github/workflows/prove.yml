@@ -72,7 +72,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lab: [snapshot, search]
+        lab: [snapshot, search shop, search bitmaps, search bitmaps-fixed]
         host: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
@@ -81,7 +81,10 @@ jobs:
           name: monitor
           path: built
       - run: lab/setup.sh
-      - run: python3 lab/${{ matrix.lab }}.py
+      - name: ${{ matrix.lab }}
+        run: |
+          set -- ${{ matrix.lab }}
+          python3 "lab/$1.py" "${@:2}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -23,6 +23,7 @@ class Counted:
     stops: int
     early: int
     elsewhere: int
+    late: int
     stray: int
     errors: int
     spaces: tuple[int, ...]

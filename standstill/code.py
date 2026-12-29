@@ -57,10 +57,11 @@ def shared(program: str) -> list[Instruction]:
     return [instruction for instruction in _listing(program, "--section=.text") if instruction.shared()]
 
 
-def line(program: str, at: int) -> str:
-    """The source line of an instruction, as far as the program was built to tell."""
-    said = subprocess.run(["addr2line", "-s", "-e", program, hex(at)], capture_output=True, text=True, check=True).stdout
-    return re.sub(r" \(discriminator \d+\)", "", said.strip())
+def source(program: str, at: int) -> list[tuple[str, str]]:
+    """The function and the source line of an instruction, then those it was inlined into, as far as the program tells."""
+    said = subprocess.run(["addr2line", "-i", "-f", "-s", "-e", program, hex(at)],
+                          capture_output=True, text=True, check=True).stdout.splitlines()
+    return [(function, re.sub(r" \(discriminator \d+\)", "", line)) for function, line in zip(said[::2], said[1::2])]
 
 
 @dataclasses.dataclass(frozen=True)
