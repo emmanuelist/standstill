@@ -90,7 +90,7 @@ class Tests(unittest.TestCase):
         maps = "5000-7000 r-xp 00001000 fe:00 9 /shop\n8000-9000 r-xp 00000000 fe:00 7 /lib/libc.so.6\n"
         process = code.Process(7, 0x4000, {}, maps)
         said = ("cpu=0 at=404c size=4 touches=5008:1:a000:-30:1.5005.5009,8010:1:a000:5:5005.77,8010:1:b000:6:5005,"
-                "5008:0:a000:7:5005,ffffffff81000000:1:a000:8:")
+                "5008:0:a000:-7:5005,ffffffff81000000:1:a000:8:")
         own, libc, kernel = search.touches(said, process, program, 0xA000)
         self.assertEqual((own.instruction, own.callers, own.writes()), (program[1], (0x1000,), True))
         self.assertEqual((libc.instruction, libc.file, libc.callers, libc.writes()), (None, "libc.so.6", (0x1000,), None))

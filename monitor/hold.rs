@@ -1,5 +1,6 @@
-//! Holds one processor of the machine at a chosen instruction for a moment,
-//! while the others run on. It is asked over a socket in the abstract
+//! Holds one thread of the machine at a chosen instruction for a moment, while
+//! the others run on, and its processor too: it takes its interrupts, and may
+//! turn to another thread. It is asked over a socket in the abstract
 //! namespace, `standstill-<pid>`, one line a connection:
 //!
 //! - `arm at=<hex> [cpu=<n>] [space=<hex>] [pass=<n>] [stops=<n>] [hold=<us>]
@@ -55,10 +56,14 @@ const INT3: u8 = 0xcc;
 const BREAKPOINT: u32 = 3;
 /// The longest the processors are waited on to take on a change.
 const TAKE_ON: Duration = Duration::from_secs(1);
+/// How long a held thread's processor waits between two looks.
+const PEEK: Duration = Duration::from_micros(50);
 /// Touches of watched memory noted at most, the last ones, and words of the stack with each.
 const MOST_TOUCHES: usize = 32;
 const WORDS: u64 = 96;
-/// DR6: breakpoint 1, the watched memory, was the one.
+/// DR6: breakpoint 0, the instruction, was the one, or 1, the watched memory. A
+/// processor may leave one set from before.
+const CAME: u64 = 1 << 0;
 const WATCHED: u64 = 1 << 1;
 
 /// Memory an instruction uses.
@@ -131,6 +136,22 @@ impl Watch {
             _ => 3,
         };
         1 << 10 | 1 << 2 | 3 << 20 | length << 22
+    }
+}
+
+/// The thread that is held, by its address space and its stack: the guest may
+/// have it go on on another processor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Holding {
+    at: u64,
+    space: Option<u64>,
+    stack: Option<u64>,
+    until: Instant,
+}
+
+impl Holding {
+    fn is(&self, space: Option<u64>, stack: Option<u64>) -> bool {
+        self.space == space && self.stack == stack
     }
 }
 
@@ -306,7 +327,8 @@ struct State {
     /// What is watched now, and what was last.
     watch: Option<Watch>,
     watched: Option<Watch>,
-    /// The processor that was held last, and since when.
+    holding: Option<Holding>,
+    /// The processor of the thread that was held last, and since when.
     held: Option<(usize, Instant)>,
     touches: Vec<Touch>,
 }
@@ -315,6 +337,7 @@ impl State {
     /// Neither an order nor a breakpoint instruction is left.
     fn clear(&mut self) {
         self.order = None;
+        self.holding = None;
         self.watch = None;
         self.cover.on = false;
         let Some(memory) = &self.memory else { return };
@@ -334,6 +357,13 @@ impl State {
         self.watched = None;
         self.held = None;
         self.touches.clear();
+    }
+
+    /// Whether something is or was to stop at the instruction at `at`.
+    fn names(&self, at: u64) -> bool {
+        self.holding.is_some_and(|holding| holding.at == at)
+            || self.order.is_some_and(|order| order.at == at)
+            || self.done == Some(at)
     }
 
     fn watch(&mut self, watch: Watch) {
@@ -364,6 +394,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     },
     watch: None,
     watched: None,
+    holding: None,
     held: None,
     touches: Vec::new(),
 });
@@ -550,11 +581,13 @@ pub fn before_run(id: usize, vcpu: &VcpuFd) {
     }
     let mut state = lock(&STATE);
     let mut debug = kvm_guest_debug::default();
-    if let Some(order) = state.order
-        && order.processor.is_none_or(|its| its == id)
-    {
+    let ordered = (state.order)
+        .filter(|order| order.processor.is_none_or(|its| its == id))
+        .map(|order| order.at);
+    // A held thread is stopped wherever the guest has it go on.
+    if let Some(at) = state.holding.map(|holding| holding.at).or(ordered) {
         debug.control = KVM_GUESTDBG_ENABLE | KVM_GUESTDBG_USE_HW_BP;
-        debug.arch.debugreg[0] = order.at;
+        debug.arch.debugreg[0] = at;
         // Breakpoint 0, on execution.
         debug.arch.debugreg[7] = 0x402;
     }
@@ -585,7 +618,10 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, debug: kvm_debug_exit_arch) {
         return;
     }
     // A watched touch stops after its instruction: nothing is to be skipped.
-    if debug.dr6 & WATCHED != 0 && state.watched.is_some() {
+    if !(debug.dr6 & CAME != 0 && state.names(at))
+        && debug.dr6 & WATCHED != 0
+        && state.watched.is_some()
+    {
         if state.watch.is_some() {
             let stack = stack(&state, vcpu);
             if state.touches.len() == MOST_TOUCHES {
@@ -599,6 +635,30 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, debug: kvm_debug_exit_arch) {
                 stack,
             });
         }
+        return;
+    }
+    if let Some(holding) = state.holding
+        && holding.at == at
+    {
+        let still = now < holding.until;
+        if still && holding.is(space, stack_at(vcpu)) {
+            // It is not let past the instruction: it stops there again, and
+            // the processor sees to its interrupts in between.
+            drop(state);
+            std::thread::sleep(PEEK.min(holding.until - now));
+            return;
+        }
+        if still {
+            state.counted.late += 1;
+        } else {
+            state.holding = None;
+            if state.order.is_none() {
+                state.watch = None;
+            }
+            changed(&state);
+        }
+        drop(state);
+        go_on(vcpu);
         return;
     }
     let operand = state.order.and_then(|order| order.watch);
@@ -623,11 +683,19 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, debug: kvm_debug_exit_arch) {
             {
                 state.watch(operand.watch(&regs));
             }
+            if !hold.is_zero() {
+                state.holding = Some(Holding {
+                    at,
+                    space,
+                    stack: stack_at(vcpu),
+                    until: now + hold,
+                });
+            }
             if last {
                 state.order = None;
                 state.done = Some(at);
             }
-            if last || operand.is_some() {
+            if last || operand.is_some() || !hold.is_zero() {
                 changed(&state);
             }
         }
@@ -637,13 +705,13 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, debug: kvm_debug_exit_arch) {
         None => state.counted.stray += 1,
     }
     drop(state);
-    if !hold.is_zero() {
-        std::thread::sleep(hold);
-        let mut state = lock(&STATE);
-        if state.order.is_none() && state.watch.take().is_some() {
-            changed(&state);
-        }
+    if hold.is_zero() {
+        go_on(vcpu);
     }
+}
+
+/// Lets the processor run the instruction it stopped at.
+fn go_on(vcpu: &VcpuFd) {
     let gone_on = vcpu.get_regs().and_then(|mut plain| {
         plain.rflags |= RESUME;
         vcpu.set_regs(&plain)
@@ -651,6 +719,12 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, debug: kvm_debug_exit_arch) {
     if gone_on.is_err() {
         lock(&STATE).counted.errors += 1;
     }
+}
+
+/// Where the stack of what runs on the processor is: no two threads of a
+/// program have the same.
+fn stack_at(vcpu: &VcpuFd) -> Option<u64> {
+    vcpu.get_regs().ok().map(|regs| regs.rsp)
 }
 
 /// The microseconds from `since` to `when`, less than 0 when it came before.
@@ -734,6 +808,20 @@ mod tests {
         assert_eq!(Operand::parse("404c:-:-:1:3"), None);
         assert_eq!(Operand::parse("404c:16:-:1:4"), None);
         assert_eq!(Operand::parse("404c:-:-:1"), None);
+    }
+
+    #[test]
+    fn another_thread_or_another_program_is_not_the_one_that_is_held() {
+        let holding = Holding {
+            at: 0x401000,
+            space: Some(0x5000),
+            stack: Some(0x7ff0),
+            until: Instant::now(),
+        };
+        assert!(holding.is(Some(0x5000), Some(0x7ff0)));
+        assert!(!holding.is(Some(0x5000), Some(0x8ff0)));
+        assert!(!holding.is(Some(0x6000), Some(0x7ff0)));
+        assert!(!holding.is(Some(0x5000), None));
     }
 
     #[test]

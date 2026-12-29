@@ -143,13 +143,14 @@ class Explained:
 
 
 def touches(line: str, process: code.Process, program: list[code.Instruction], space: int) -> list[Touch]:
-    """What a monitor's `touched` says of the processors that were not held, in the program's terms. The callers are the return addresses still on the stack: the
+    """What a monitor's `touched` says of the threads that were not held, in the program's terms: before the hold those of
+    other processors, during it any, for the held one does not get to it. The callers are the return addresses still on the stack: the
     nearest are sure to be, one further up may be left from a call that is over."""
     ends = {process.base + one.at + one.length: one for one in program}
     found, said = [], monitor.fields(line)
     for touch in filter(None, said["touches"].split(",")):
         after, processor, its, when, stack = touch.split(":")
-        if int(its, 16) != space or processor == said["cpu"]:
+        if int(its, 16) != space or (processor == said["cpu"] and int(when) < 0):
             continue
         after = int(after, 16)
         words = (int(word, 16) for word in stack.split(".") if word)
