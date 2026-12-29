@@ -32,6 +32,11 @@ class Instruction:
     byte: int = 0
     length: int = 0
 
+    def calls(self) -> str:
+        """The function it calls, when it says which."""
+        found = re.match(r"(?:bnd )?call [0-9a-f]+ <(.+)>$", self.text)
+        return found[1].removesuffix("@plt") if found else ""
+
     def shared(self) -> bool:
         """Whether it reads or writes memory that another thread may: any but that at the stack's own registers. A call to a
         library counts too."""

@@ -57,11 +57,14 @@ def explained(program: str, process: code.Process, boot: str, broke: list[search
     for one in broke:
         found = search.explain(one, boot, process, instructions, target.work)
         if found and (touch := search.other_side(one.instruction, found.touches)):
-            other = [touch.instruction.at] if touch.instruction else []
+            other = [told(program, touch.instruction.at)] if touch.instruction else []
+            # A function that ends in a jump to another is not on the stack; the call to it is.
+            other += [told(program, call.at) + (f", calling {call.calls()}" if call.calls() else "")
+                      for call in touch.callers[:4]]
             race = {"held": one.instruction.text, "held_in": told(program, one.instruction.at), "writes": one.instruction.writes(),
                     "memory": hex(found.memory), "bytes": found.size, "broke": found.broke,
                     "other": touch.instruction.text if touch.instruction else touch.file, "other_writes": touch.writes(), "after_us": touch.after_us, "said": found.said, "base": hex(process.base),
-                    "other_in": [told(program, at) for at in other + list(touch.callers[:4])]}
+                    "other_in": other}
             print(f"the race, on the {found.size} bytes at {found.memory:#x}:\n  held   {race['held']}\n         {race['held_in']}\n"
                   f"  other  {race['other']} ({touch.after_us} us after the hold began)")
             for where in race["other_in"]:

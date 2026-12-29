@@ -128,7 +128,7 @@ class Touch:
     after_us: int
     instruction: code.Instruction | None
     file: str
-    callers: tuple[int, ...]
+    callers: tuple[code.Instruction, ...]
 
     def writes(self) -> bool | None:
         return self.instruction.writes() if self.instruction else None
@@ -156,7 +156,7 @@ def touches(line: str, process: code.Process, program: list[code.Instruction], s
             continue
         after = int(after, 16)
         words = (int(word, 16) for word in stack.split(".") if word)
-        callers = tuple(ends[word].at for word in words if word in ends and "call" in ends[word].text)
+        callers = tuple(ends[word] for word in words if word in ends and "call" in ends[word].text)
         found.append(Touch(int(processor), int(when), ends.get(after), process.whose(after), callers))
     return found
 
