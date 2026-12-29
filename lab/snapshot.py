@@ -53,7 +53,7 @@ def main() -> int:
     disk = machines.made("disk", "from-image", "docker.io/library/busybox:1.37")["id"]
     machines.vx("disk", "wait", disk)
 
-    with machines.machine(disk, "--cpus", "2", "--memory", "512M") as source:
+    with machines.machine(disk, "--cpus", "2", "--memory", "512M", "--", "sleep", "86400") as source:
         machines.vx("machine", "fs", "write", source.id, "/shop", "--input", "shop", "--mode", "755")
         source.run("/shop wait /go >/result 2>&1 </dev/null &")
         # The shop's address space, learned where only it comes by. A fork has the same one.
