@@ -16,11 +16,12 @@ class Recipe:
     passes: int = 1
     hold_us: int = 5000
 
-    def order(self) -> str:
-        """The recipe as an order to a machine's monitor: one stop."""
+    def order(self, watch: str = "") -> str:
+        """The recipe as an order to a machine's monitor: one stop, with memory to watch meanwhile if any."""
         which = "" if self.processor is None else f"cpu={self.processor} "
         return (f"arm at={self.at:x} {which}space={self.space:x} "
-                f"pass={self.passes} stops=1 hold={self.hold_us}")
+                f"pass={self.passes} stops=1 hold={self.hold_us}"
+                + (f" watch={watch}" if watch else ""))
 
     def save(self, path: pathlib.Path) -> None:
         fields = dataclasses.asdict(self) | {"at": hex(self.at), "space": hex(self.space)}

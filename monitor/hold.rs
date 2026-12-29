@@ -2,11 +2,15 @@
 //! while the others run on. It is asked over a socket in the abstract
 //! namespace, `standstill-<pid>`, one line a connection:
 //!
-//! - `arm at=<hex> [cpu=<n>] [space=<hex>] [pass=<n>] [stops=<n>] [hold=<us>]`:
+//! - `arm at=<hex> [cpu=<n>] [space=<hex>] [pass=<n>] [stops=<n>] [hold=<us>]
+//!   [watch=<hex>:<register>:<register>:<scale>:<size>]`:
 //!   stop at the instruction at `at`, on processor `cpu` alone, in the address
 //!   space `space` alone (its CR3), from the `pass`th time it comes there
 //!   (1, unless given), `stops` times (no end, unless given), `hold`
-//!   microseconds each
+//!   microseconds each. `watch` is memory the instruction uses, as it says it
+//!   itself: a number, a register and a scaled register (`-` for none) to add
+//!   up, and 1, 2, 4 or 8 bytes. Who else touches it during a hold is noted.
+//!   Said as a number alone, it is watched from the start, and none is missed
 //! - `cover at=<hex>:<hex>:<hex>,...`: puts a breakpoint instruction at each of
 //!   these, said as the address the program knows, the machine's physical one,
 //!   and the byte that is there now. Each is taken away as it is first come
@@ -14,6 +18,9 @@
 //!   memory is not kept right
 //! - `off`
 //! - `read`: what was counted since the last `arm` or `cover`
+//! - `touched`: the memory that was watched, and each touch: the address after
+//!   the instruction, the processor, its address space, and what its stack
+//!   held
 //! - `covered`: which instructions were come to since the last `cover`, in
 //!   order, each with the processor and the address space that first did
 
@@ -27,7 +34,8 @@ use std::sync::{Mutex, Once};
 use std::time::{Duration, Instant};
 
 use kvm_bindings::{
-    KVM_GUESTDBG_ENABLE, KVM_GUESTDBG_USE_HW_BP, KVM_GUESTDBG_USE_SW_BP, kvm_guest_debug,
+    KVM_GUESTDBG_ENABLE, KVM_GUESTDBG_USE_HW_BP, KVM_GUESTDBG_USE_SW_BP, kvm_debug_exit_arch,
+    kvm_guest_debug, kvm_regs,
 };
 use kvm_ioctls::VcpuFd;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
@@ -46,6 +54,92 @@ const INT3: u8 = 0xcc;
 const BREAKPOINT: u32 = 3;
 /// The longest the processors are waited on to take on a change.
 const TAKE_ON: Duration = Duration::from_secs(1);
+/// Touches of watched memory noted at most, and words of the stack with each.
+const MOST_TOUCHES: usize = 32;
+const WORDS: u64 = 96;
+/// DR6: breakpoint 1, the watched memory, was the one.
+const WATCHED: u64 = 1 << 1;
+
+/// Memory an instruction uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Operand {
+    plus: u64,
+    base: Option<usize>,
+    index: Option<usize>,
+    scale: u64,
+    size: u64,
+}
+
+impl Operand {
+    fn parse(word: &str) -> Option<Self> {
+        let register = |name: &str| match name {
+            "-" => Some(None),
+            name => name.parse().ok().filter(|number| *number < 16).map(Some),
+        };
+        let parts: Vec<&str> = word.split(':').collect();
+        let [plus, base, index, scale, size] = parts.as_slice() else {
+            return None;
+        };
+        Some(Self {
+            plus: u64::from_str_radix(plus, 16).ok()?,
+            base: register(base)?,
+            index: register(index)?,
+            scale: scale.parse().ok()?,
+            size: size
+                .parse()
+                .ok()
+                .filter(|size| matches!(size, 1 | 2 | 4 | 8))?,
+        })
+    }
+
+    fn fixed(&self) -> bool {
+        self.base.is_none() && self.index.is_none()
+    }
+
+    /// What a debug register can watch of it: it wants a multiple of the size.
+    fn watch(&self, regs: &kvm_regs) -> Watch {
+        let numbered = [
+            regs.rax, regs.rcx, regs.rdx, regs.rbx, regs.rsp, regs.rbp, regs.rsi, regs.rdi,
+            regs.r8, regs.r9, regs.r10, regs.r11, regs.r12, regs.r13, regs.r14, regs.r15,
+        ];
+        let value = |register: Option<usize>| register.map_or(0, |number| numbered[number]);
+        let at = self
+            .plus
+            .wrapping_add(value(self.base))
+            .wrapping_add(value(self.index).wrapping_mul(self.scale));
+        Watch {
+            at: at & !(self.size - 1),
+            size: self.size,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Watch {
+    at: u64,
+    size: u64,
+}
+
+impl Watch {
+    /// DR7 for breakpoint 1, on reads and writes.
+    fn control(self) -> u64 {
+        let length = match self.size {
+            1 => 0,
+            2 => 1,
+            8 => 2,
+            _ => 3,
+        };
+        1 << 10 | 1 << 2 | 3 << 20 | length << 22
+    }
+}
+
+/// Another processor used the watched memory during a hold.
+struct Touch {
+    after: u64,
+    processor: usize,
+    space: u64,
+    stack: Vec<u64>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Order {
@@ -56,6 +150,7 @@ struct Order {
     before: u64,
     left: Option<u64>,
     hold: Duration,
+    watch: Option<Operand>,
 }
 
 /// What a processor that came to a breakpoint does.
@@ -79,6 +174,7 @@ impl Order {
             before: 0,
             left: None,
             hold: Duration::ZERO,
+            watch: None,
         };
         let hex = |value: &str| u64::from_str_radix(value.trim_start_matches("0x"), 16).ok();
         for word in words {
@@ -90,6 +186,7 @@ impl Order {
                 "pass" => order.before = value.parse::<u64>().ok()?.checked_sub(1)?,
                 "stops" => order.left = Some(value.parse().ok().filter(|stops| *stops > 0)?),
                 "hold" => order.hold = Duration::from_micros(value.parse().ok()?),
+                "watch" => order.watch = Some(Operand::parse(value)?),
                 _ => return None,
             }
         }
@@ -204,12 +301,19 @@ struct State {
     taken: BTreeMap<usize, u64>,
     memory: Option<GuestMemoryMmap>,
     cover: Cover,
+    /// What is watched now, and what was last.
+    watch: Option<Watch>,
+    watched: Option<Watch>,
+    /// The processor that is held now.
+    held: Option<usize>,
+    touches: Vec<Touch>,
 }
 
 impl State {
     /// Neither an order nor a breakpoint instruction is left.
     fn clear(&mut self) {
         self.order = None;
+        self.watch = None;
         self.cover.on = false;
         let Some(memory) = &self.memory else { return };
         while let Some(at) = self.cover.placed.keys().next().copied() {
@@ -225,6 +329,13 @@ impl State {
         self.counted = Counted::default();
         self.spaces.clear();
         self.cover.hits.clear();
+        self.watched = None;
+        self.touches.clear();
+    }
+
+    fn watch(&mut self, watch: Watch) {
+        self.watch = Some(watch);
+        self.watched = Some(watch);
     }
 }
 
@@ -248,6 +359,10 @@ static STATE: Mutex<State> = Mutex::new(State {
         placed: BTreeMap::new(),
         hits: Vec::new(),
     },
+    watch: None,
+    watched: None,
+    held: None,
+    touches: Vec::new(),
 });
 /// Raised with every change of the order; a processor takes it on before it
 /// next runs, the first one before it runs at all.
@@ -300,6 +415,9 @@ fn obey(line: &str) -> String {
                 let mut state = lock(&STATE);
                 state.begin();
                 state.order = Some(order);
+                if let Some(operand) = order.watch.filter(Operand::fixed) {
+                    state.watch(operand.watch(&kvm_regs::default()));
+                }
                 changed(&state);
                 "ok".to_owned()
             }
@@ -309,6 +427,30 @@ fn obey(line: &str) -> String {
             Some(places) => cover(&places),
             None => "not understood".to_owned(),
         },
+        ["touched"] => {
+            let state = lock(&STATE);
+            let watched = state.watched.unwrap_or(Watch { at: 0, size: 0 });
+            let touches: Vec<String> = (state.touches.iter())
+                .map(|touch| {
+                    let stack: Vec<String> = (touch.stack.iter())
+                        .map(|word| format!("{word:x}"))
+                        .collect();
+                    format!(
+                        "{:x}:{}:{:x}:{}",
+                        touch.after,
+                        touch.processor,
+                        touch.space,
+                        stack.join(".")
+                    )
+                })
+                .collect();
+            format!(
+                "at={:x} size={} touches={}",
+                watched.at,
+                watched.size,
+                touches.join(",")
+            )
+        }
         ["covered"] => {
             let state = lock(&STATE);
             let hits: Vec<String> = (state.cover.hits.iter())
@@ -411,6 +553,11 @@ pub fn before_run(id: usize, vcpu: &VcpuFd) {
         // Breakpoint 0, on execution.
         debug.arch.debugreg[7] = 0x402;
     }
+    if let Some(watch) = state.watch {
+        debug.control |= KVM_GUESTDBG_ENABLE | KVM_GUESTDBG_USE_HW_BP;
+        debug.arch.debugreg[1] = watch.at;
+        debug.arch.debugreg[7] |= watch.control();
+    }
     if state.cover.on {
         debug.control |= KVM_GUESTDBG_ENABLE | KVM_GUESTDBG_USE_SW_BP;
     }
@@ -421,15 +568,30 @@ pub fn before_run(id: usize, vcpu: &VcpuFd) {
     TAKEN.with(|taken| taken.set(version));
 }
 
-/// Processor `id` stopped at `at` for the exception `kind`: holds it there
-/// when that is what was asked for, then lets it go on.
-pub fn stopped(id: usize, vcpu: &VcpuFd, kind: u32, at: u64) {
+/// Processor `id` stopped, as `debug` says: holds it there when that is what
+/// was asked for, then lets it go on.
+pub fn stopped(id: usize, vcpu: &VcpuFd, debug: kvm_debug_exit_arch) {
+    let at = debug.pc;
     let space = vcpu.get_sregs().ok().map(|special| special.cr3 & SPACE);
     let mut state = lock(&STATE);
-    if kind == BREAKPOINT {
+    if debug.exception == BREAKPOINT {
         came_to(&mut state, id, space.unwrap_or(0), at);
         return;
     }
+    // A watched touch stops after its instruction: nothing is to be skipped.
+    if debug.dr6 & WATCHED != 0 && state.watched.is_some() {
+        if state.held.is_some_and(|held| held != id) && state.touches.len() < MOST_TOUCHES {
+            let stack = stack(&state, vcpu);
+            state.touches.push(Touch {
+                after: at,
+                processor: id,
+                space: space.unwrap_or(0),
+                stack,
+            });
+        }
+        return;
+    }
+    let operand = state.order.and_then(|order| order.watch);
     let came = match state.order.as_mut() {
         Some(order) if order.at == at => Some(order.came(space)),
         _ => None,
@@ -445,9 +607,17 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, kind: u32, at: u64) {
         Some(Came::Held { hold: asked, last }) => {
             state.counted.stops += 1;
             hold = asked;
+            state.held = (!asked.is_zero()).then_some(id);
+            if let Some(operand) = operand
+                && let Ok(regs) = vcpu.get_regs()
+            {
+                state.watch(operand.watch(&regs));
+            }
             if last {
                 state.order = None;
                 state.done = Some(at);
+            }
+            if last || operand.is_some() {
                 changed(&state);
             }
         }
@@ -459,6 +629,11 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, kind: u32, at: u64) {
     drop(state);
     if !hold.is_zero() {
         std::thread::sleep(hold);
+        let mut state = lock(&STATE);
+        state.held = None;
+        if state.order.is_none() && state.watch.take().is_some() {
+            changed(&state);
+        }
     }
     let gone_on = vcpu.get_regs().and_then(|mut plain| {
         plain.rflags |= RESUME;
@@ -467,6 +642,29 @@ pub fn stopped(id: usize, vcpu: &VcpuFd, kind: u32, at: u64) {
     if gone_on.is_err() {
         lock(&STATE).counted.errors += 1;
     }
+}
+
+/// The words at the top of the processor's stack, as far as they are in memory.
+fn stack(state: &State, vcpu: &VcpuFd) -> Vec<u64> {
+    let (Some(memory), Ok(regs)) = (&state.memory, vcpu.get_regs()) else {
+        return Vec::new();
+    };
+    let mut page = None;
+    let mut words = Vec::new();
+    for at in (0..WORDS).map(|number| (regs.rsp & !7).wrapping_add(number * 8)) {
+        if page.is_none_or(|(its, _)| its != at >> 12) {
+            page = match vcpu.translate_gva(at) {
+                Ok(found) if found.valid != 0 => Some((at >> 12, found.physical_address >> 12)),
+                _ => break,
+            };
+        }
+        let Some((_, physical)) = page else { break };
+        match memory.read_obj::<u64>(GuestAddress(physical << 12 | at & 0xfff)) {
+            Ok(word) => words.push(word),
+            Err(_) => break,
+        }
+    }
+    words
 }
 
 /// The processor came to a breakpoint instruction. It has not run it, and runs
@@ -496,6 +694,29 @@ fn came_to(state: &mut State, processor: usize, space: u64, at: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watched_memory_is_where_the_instruction_s_registers_say() {
+        let regs = kvm_regs {
+            rdi: 0x7000,
+            r15: 3,
+            ..Default::default()
+        };
+        // -0x4(%rdi,%r15,8), 4 bytes.
+        let operand = Operand::parse("fffffffffffffffc:7:15:8:4").expect("an operand");
+        let watch = operand.watch(&regs);
+        assert_eq!((watch.at, watch.size), (0x7014, 4));
+        assert_eq!(watch.control(), 0xf0_0404);
+        assert!(!operand.fixed());
+        // What is not at a multiple of its size is watched from the one below.
+        let fixed = Operand::parse("404c:-:-:1:8").expect("an operand");
+        assert!(fixed.fixed());
+        assert_eq!(fixed.watch(&regs).at, 0x4048);
+        assert_eq!(fixed.watch(&regs).control(), 0xb0_0404);
+        assert_eq!(Operand::parse("404c:-:-:1:3"), None);
+        assert_eq!(Operand::parse("404c:16:-:1:4"), None);
+        assert_eq!(Operand::parse("404c:-:-:1"), None);
+    }
 
     #[test]
     fn a_place_is_three_numbers_and_not_a_breakpoint_already() {

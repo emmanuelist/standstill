@@ -61,6 +61,39 @@ class Tests(unittest.TestCase):
         }.items():
             self.assertEqual(code.Instruction(1, text).shared(), shared, text)
 
+    def test_the_memory_an_instruction_uses(self):
+        for text, operand, size, writes in (
+            ("mov 0x2a9c(%rip),%eax # 4050 <stock>", "559a00004050:-:-:1:4", 4, False),
+            ("mov %eax,0x2a90(%rip) # 4050 <stock>", "559a00004050:-:-:1:4", 4, True),
+            ("movzbl (%rsi),%esi", "0:6:-:1:1", 1, False),
+            ("mov (%rdi),%rdi", "0:7:-:1:8", 8, False),
+            ("mov 0x4(%rdi),%edi", "4:7:-:1:4", 4, False),
+            ("vmovq %xmm0,(%rdx)", "0:2:-:1:8", 8, True),
+            ("movl $0x1,(%rax,%rdi,4)", "0:0:7:4:4", 4, True),
+            ("movq $0x0,-0x8(,%r15,8)", "fffffffffffffff8:-:15:8:8", 8, True),
+            ("lock xadd %eax,(%rdi)", "0:7:-:1:4", 4, True),
+            ("lock subl $0x1,0x10(%rbx)", "10:3:-:1:4", 4, True),
+            ("cmpb $0x0,0x2b4d(%rip) # 4028 <completed.0>", "559a00004028:-:-:1:1", 1, False),
+            ("cmp %rbx,0x28c5(%rip) # 4010 <rounds>", "559a00004010:-:-:1:8", 8, False),
+            ("mov %r8w,0x2(%r9)", "2:9:-:1:2", 2, True),
+            ("mov %sil,(%rax)", "0:0:-:1:1", 1, True),
+        ):
+            instruction = code.Instruction(1, text)
+            self.assertEqual((instruction.operand(0x559A00000000), instruction.size(), instruction.writes()),
+                             (operand, size, writes), text)
+
+    def test_who_touched_the_memory_and_from_where(self):
+        program = [code.Instruction(0x1000, "call 2000 <free@plt>", length=5), code.Instruction(0x1005, "mov %rax,(%rdi)", length=3),
+                   code.Instruction(0x1008, "nop", length=1)]
+        maps = "5000-7000 r-xp 00001000 fe:00 9 /shop\n8000-9000 r-xp 00000000 fe:00 7 /lib/libc.so.6\n"
+        process = code.Process(7, 0x4000, {}, maps)
+        said = "at=404c size=4 touches=5008:1:a000:1.5005.5009,8010:1:a000:5005.77,8010:0:b000:5005,ffffffff81000000:1:a000:"
+        own, libc, kernel = search.touches(said, process, program, 0xA000)
+        self.assertEqual((own.instruction, own.callers, own.writes()), (program[1], (0x1000,), True))
+        self.assertEqual((libc.instruction, libc.file, libc.callers, libc.writes()), (None, "libc.so.6", (0x1000,), None))
+        self.assertEqual((kernel.file, kernel.callers), ("the kernel", ()))
+        self.assertEqual(search.touches("at=0 size=0 touches=", process, program, 0xA000), [])
+
     def test_an_instruction_is_found_in_the_machine_s_memory(self):
         maps = ("5500000000-5500001000 r--p 00000000 fe:00 9 /shop\n5500001000-5500003000 r-xp 00001000 fe:00 9 /shop\n"
                 "7f0000000000-7f0000001000 r-xp 00000000 fe:00 7 /lib/libc.so.6\n7ff000000000-7ff000001000 rw-p 00000000 00:00 0\n")
@@ -76,18 +109,17 @@ class Tests(unittest.TestCase):
 
     def test_a_search_goes_to_a_later_pass_only_while_nothing_broke_and_the_work_comes_there_again(self):
         once, twice, never = (code.Instruction(at, "") for at in (1, 2, 3))
-        asked = []
 
         def tried(point, boot, recipe, work):
-            asked.append((recipe.at, recipe.passes))
             stops = recipe.passes <= {1: 1, 2: 2, 3: 9}[recipe.at]
             return search.Tried(recipe.at == breaks and recipe.passes == 2, int(stops), 0, 0, 0, 0, 0.1)
 
         covered = search.Covered(3, 3, 0x5000, [once, twice, never])
         for breaks, last in {2: 2, 0: 3}.items():
-            asked.clear()
             with mock.patch.object(search, "tried", tried):
                 tries = list(search.hold("p", "b", code.Process(7, 0, {}), covered, lambda copy: False))
+            # They run side by side, and are told in order all the same.
+            asked = [(t.recipe.at, t.recipe.passes) for t in tries]
             self.assertEqual(asked[:6], [(1, 1), (2, 1), (3, 1), (1, 2), (2, 2), (3, 2)])
             self.assertEqual(max(passes for _, passes in asked), last)
             self.assertEqual([t.recipe.passes for t in tries if t.tried.broke], [2] if breaks else [])

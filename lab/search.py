@@ -40,6 +40,35 @@ def as_the_source_says(target: Target, program: str, candidates: list[code.Instr
     return not broke
 
 
+FREE = {"shared_container_free", "container_free"}
+
+
+def told(program: str, at: int) -> str:
+    return " < ".join(f"{function} {line}" for function, line in code.source(program, at))
+
+
+def explained(program: str, process: code.Process, boot: str, broke: list[search.Try], target: Target) -> dict | None:
+    """Both sides of the race: the first instruction that broke and whose memory another processor wrote during the hold, or
+    that writes what another read."""
+    instructions = code.every(program)
+    for one in broke:
+        found = search.explain(one, boot, process, instructions, target.work)
+        for touch in found.touches if found else []:
+            if not one.instruction.writes() and touch.writes() is False:
+                continue
+            other = [touch.instruction.at] if touch.instruction else []
+            race = {"held": one.instruction.text, "held_in": told(program, one.instruction.at), "writes": one.instruction.writes(),
+                    "memory": hex(found.memory), "bytes": found.size, "broke": found.broke,
+                    "other": touch.instruction.text if touch.instruction else touch.file, "other_writes": touch.writes(),
+                    "other_in": [told(program, at) for at in other + list(touch.callers[:4])]}
+            print(f"the race, on the {found.size} bytes at {found.memory:#x}:\n  held   {race['held']}\n         {race['held_in']}\n"
+                  f"  other  {race['other']}")
+            for where in race["other_in"]:
+                print(f"         {where}", flush=True)
+            return race
+    return None
+
+
 def main() -> int:
     target = TARGETS[sys.argv[1]]
     # An ordinary build: position-independent, with the C library of the image.
@@ -69,6 +98,7 @@ def main() -> int:
             for function, line in code.source(program, one.instruction.at):
                 print(f"        {function} {line}", flush=True)
     took = time.monotonic() - began
+    race = explained(program, process, boot, [one for one in tries if one.tried.broke], target)
     broke = [one for one in tries if one.tried.broke]
     print(f"searched in {took:.1f} s: {len(tries)} forks held, {len(broke)} broke", flush=True)
 
@@ -88,6 +118,9 @@ def main() -> int:
         "no stray stops and no errors": not any(t.stray or t.errors for t in every),
     }
     if broke:
+        names = FREE if target.name == "bitmaps" else {"sell"}
+        checks["the other side of the race is what the source says it is"] = race is not None and any(
+            name in where for where in race["other_in"] for name in names)
         checks["the recipe broke at least 19 of 20 forks"] = sum(t.broke for t in replays) >= REPLAYS * 0.95
     for check, held in checks.items():
         print("PASS" if held else "FAIL", check)
@@ -96,13 +129,16 @@ def main() -> int:
         "came": len(covered.came), "seconds": round(took, 1), "median_ready_s": statistics.median(t.ready_s for t in every),
         "tries": [{"at": hex(one.instruction.at), "text": one.instruction.text, "pass": one.recipe.passes,
                    "source": code.source(program, one.instruction.at)} | dataclasses.asdict(one.tried) for one in tries],
-        "controls": [dataclasses.asdict(t) for t in controls], "replays": [dataclasses.asdict(t) for t in replays], "checks": checks}, indent=1) + "\n")
+        "controls": [dataclasses.asdict(t) for t in controls], "replays": [dataclasses.asdict(t) for t in replays], "race": race, "checks": checks}, indent=1) + "\n")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a") as out:
             print(f"**{target.name}**: {len(candidates)} instructions may touch shared memory; the work came by "
                   f"{len(covered.came)}; {len(tries)} forks held, {len(broke)} broke, in {took:.1f} s. By itself {often} of 100 "
                   f"runs of 1000 rounds broke; without a hold {sum(t.broke for t in controls)} of {CONTROLS} forks did; the "
                   f"recipe broke {sum(t.broke for t in replays)} of {len(replays)}.\n", file=out)
+            if race:
+                print(f"Held: `{race['held']}` in {race['held_in']}. Meanwhile the other processor: `{race['other']}` in "
+                      f"{', called from '.join(race['other_in'][:3])}.\n", file=out)
             for one in broke:
                 function, line = code.source(program, one.instruction.at)[0]
                 print(f"- `{one.instruction.text}` in `{function}`, {line}", file=out)

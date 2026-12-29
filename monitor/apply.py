@@ -22,8 +22,7 @@ put("vcpu.rs",
      "                .map(|processor| processor.thread.as_pthread_t())\n                .collect(),\n        );\n"
      "        Ok(Self {\n            gate,\n            running,\n"),
     ('        Ok(other) => tracing::debug!(exit = ?other, "unhandled exit"),\n',
-     "        Ok(VcpuExit::Debug(debug)) => {\n            let (kind, at) = (debug.exception, debug.pc);\n"
-     "            hold::stopped(id, vcpu, kind, at);\n        }\n"
+     "        Ok(VcpuExit::Debug(debug)) => {\n            hold::stopped(id, vcpu, debug);\n        }\n"
      '        Ok(other) => tracing::debug!(exit = ?other, "unhandled exit"),\n'),
     ("        buses.psci.before_run(id, &vcpu);\n        match step(id, &mut vcpu, buses) {",
      "        buses.psci.before_run(id, &vcpu);\n        hold::before_run(id, &vcpu);\n        match step(id, &mut vcpu, buses) {"))

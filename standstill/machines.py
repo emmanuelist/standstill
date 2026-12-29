@@ -7,6 +7,7 @@ import dataclasses
 import itertools
 import json
 import subprocess
+import threading
 import time
 from collections.abc import Iterator
 
@@ -34,24 +35,36 @@ class Machine:
 
 
 _numbers = itertools.count(1)
+_making = threading.Lock()
+
+
+def _make(disk: str, *words: str) -> Machine:
+    """Machines are made one at a time: the monitor that begins to listen meanwhile is the new machine's."""
+    before = monitor.listening()
+    id = made("machine", "create", disk, "--name", f"standstill-{next(_numbers)}", "--wait", *words)["id"]
+    until = time.monotonic() + 10
+    while len(new := monitor.listening() - before) != 1:
+        if len(new) > 1 or time.monotonic() > until:
+            _remove(id)
+            raise RuntimeError(f"which monitor {id} has is not known: {sorted(new)} are new")
+        time.sleep(0.01)
+    return Machine(id, new.pop())
+
+
+def _remove(id: str) -> None:
+    vx("machine", "stop", id, "--force", "--wait")
+    vx("machine", "remove", id, "--disks", "all")
 
 
 @contextlib.contextmanager
 def machine(disk: str, *words: str) -> Iterator[Machine]:
-    """A running machine from `disk`, removed with its disks at the end. Machines are made one at a time: the monitor
-    that begins to listen meanwhile is the new machine's."""
-    before = monitor.listening()
-    id = made("machine", "create", disk, "--name", f"standstill-{next(_numbers)}", "--wait", *words)["id"]
+    """A running machine from `disk`, removed with its disks at the end."""
+    with _making:
+        made_one = _make(disk, *words)
     try:
-        until = time.monotonic() + 10
-        while len(new := monitor.listening() - before) != 1:
-            if len(new) > 1 or time.monotonic() > until:
-                raise RuntimeError(f"which monitor {id} has is not known: {sorted(new)} are new")
-            time.sleep(0.01)
-        yield Machine(id, new.pop())
+        yield made_one
     finally:
-        vx("machine", "stop", id, "--force", "--wait")
-        vx("machine", "remove", id, "--disks", "all")
+        _remove(made_one.id)
 
 
 def capture(source: Machine) -> str:

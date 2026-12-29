@@ -15,6 +15,10 @@ HEAD = re.compile(r"^[0-9a-f]+ <(.+)>:$")
 LINE = re.compile(r"^\s*([0-9a-f]+):\t((?:[0-9a-f]{2} )+)\s*\t(.+?)\s*$")
 # Names an address without going there, or only keeps the stack.
 NO_ACCESS = re.compile(r"^(?:(?:bnd|notrack|data16|cs|ds) )*(?:lea|nop|push|pop|call|ret|endbr|prefetch)")
+OPERAND = re.compile(r"(?P<segment>%[c-gs]s:)?(?P<plus>-?0x[0-9a-f]+)?"
+                     r"\((?:%(?P<base>\w+))?(?:,%(?P<index>\w+),(?P<scale>\d))?\)")
+SIZES = {"b": 1, "w": 2, "l": 4, "q": 8}
+REGISTERS = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
 STACK = re.compile(r"\(%[re][sb]p[,)]")
 
 
@@ -24,11 +28,45 @@ class Instruction:
     text: str
     function: str = ""
     byte: int = 0
+    length: int = 0
 
     def shared(self) -> bool:
         """Whether it reads or writes memory that another thread may: any but that at the stack's own registers."""
         operands = self.text.split("#")[0].split("<")[0]
         return "(" in operands and not NO_ACCESS.match(self.text) and not STACK.search(operands)
+
+    def writes(self) -> bool:
+        """Whether it changes the memory it uses: that is its last operand then."""
+        return self.shared() and OPERAND.search(self.text).end() == len(self._operands()) \
+            and not self.text.removeprefix("lock ").startswith(("cmp", "test", "bt "))
+
+    def _operands(self) -> str:
+        return re.sub(r"\s*(#.*|<.*)$", "", self.text)
+
+    def size(self) -> int:
+        """How many bytes of memory it uses; 8 when it is more than a debug register can watch."""
+        name = self.text.removeprefix("lock ").split()[0]
+        if part := re.match(r"mov[sz]([bw])[wlq]$", name):
+            return SIZES[part[1]]
+        registers = OPERAND.sub("", self._operands())
+        if part := re.search(r"%(?:(r(?:\d+|[a-ds][xpi]|bp))|(e[a-ds][xpi]|ebp|r\d+d)|([a-ds][xpi]|bp|r\d+w)|([a-d][lh]|[sd]il|[sb]pl|r\d+b))\b",
+                             registers):
+            return 8 if part[1] else 4 if part[2] else 2 if part[3] else 1
+        return SIZES.get(name[-1], 8) if not registers.count("%") else 8
+
+    def operand(self, base: int) -> str | None:
+        """The memory it uses as a monitor's `watch` takes it, in a program put at `base`."""
+        found = OPERAND.search(self.text)
+        if not found or found["segment"]:
+            return None
+        if found["base"] == "rip":
+            named = re.search(r"# ([0-9a-f]+)", self.text)
+            return f"{base + int(named[1], 16):x}:-:-:1:{self.size()}" if named else None
+        if any(found[part] and found[part] not in REGISTERS for part in ("base", "index")):
+            return None
+        plus = int(found["plus"] or "0", 16) % (1 << 64)
+        base_, index = (REGISTERS.index(found[part]) if found[part] else "-" for part in ("base", "index"))
+        return f"{plus:x}:{base_}:{index}:{found['scale'] or 1}:{self.size()}"
 
 
 def parse(listing: str) -> list[Instruction]:
@@ -37,7 +75,8 @@ def parse(listing: str) -> list[Instruction]:
         if head := HEAD.match(line):
             function = head[1]
         elif code := LINE.match(line):
-            found.append(Instruction(int(code[1], 16), re.sub(r"\s+", " ", code[3]), function, int(code[2][:2], 16)))
+            found.append(Instruction(int(code[1], 16), re.sub(r"\s+", " ", code[3]), function, int(code[2][:2], 16),
+                                     len(code[2].split())))
     return found
 
 
@@ -52,9 +91,13 @@ def of(program: str, function: str) -> list[Instruction]:
     return instructions
 
 
+def every(program: str) -> list[Instruction]:
+    return _listing(program, "--section=.text")
+
+
 def shared(program: str) -> list[Instruction]:
     """Every instruction of the program's own code that may touch memory another thread does."""
-    return [instruction for instruction in _listing(program, "--section=.text") if instruction.shared()]
+    return [instruction for instruction in every(program) if instruction.shared()]
 
 
 def source(program: str, at: int) -> list[tuple[str, str]]:
@@ -71,6 +114,7 @@ class Process:
     pid: int
     base: int
     pages: dict[int, int]
+    maps: str = ""
 
     def place(self, instruction: Instruction) -> str | None:
         """The instruction as a monitor's `cover` takes it."""
@@ -78,6 +122,16 @@ class Process:
         if (page := self.pages.get(at // PAGE)) is None:
             return None
         return f"{at:x}:{page * PAGE + at % PAGE:x}:{instruction.byte:x}"
+
+
+    def whose(self, at: int) -> str:
+        """The name of the file that is mapped at `at`."""
+        for mapping in self.maps.splitlines():
+            fields = mapping.split(maxsplit=5)
+            begin, end = (int(part, 16) for part in fields[0].split("-"))
+            if begin <= at < end:
+                return fields[5].rsplit("/", 1)[-1] if len(fields) > 5 else "memory without a name"
+        return "the kernel" if at >> 47 else "memory without a name"
 
 
 def ranges(maps: str, path: str) -> tuple[int, list[tuple[int, int]]]:
@@ -109,7 +163,8 @@ def process(machine: Machine, program: str, path: str) -> Process:
     if len(pids) != 1:
         raise RuntimeError(f"{len(pids)} processes run {path}, not one")
     pid = int(pids[0])
-    first, run = ranges(machine.run(f"cat /proc/{pid}/maps"), path)
+    maps = machine.run(f"cat /proc/{pid}/maps")
+    first, run = ranges(maps, path)
     pages: dict[int, int] = {}
     for begin, count in run:
         raw = machine.run(f"dd if=/proc/{pid}/mem of=/dev/null bs={PAGE} skip={begin} count={count} 2>/dev/null; "
@@ -119,4 +174,4 @@ def process(machine: Machine, program: str, path: str) -> Process:
         raise RuntimeError(f"where {path} is in the machine's memory is not known")
     with open(program, "rb") as file:
         moved = struct.unpack("<H", file.read(18)[16:])[0] == 3  # ET_DYN: its addresses count from where it is put
-    return Process(pid, first if moved else 0, pages)
+    return Process(pid, first if moved else 0, pages, maps)

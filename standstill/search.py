@@ -3,10 +3,13 @@
 1. Cover. In one fork, every instruction that may touch shared memory has a breakpoint, taken away as it is first come to:
    those that the work comes by are known after one run.
 2. Hold. One fork for each of them, held there once, at the first pass; if none breaks, at the second pass, and so on.
+3. Explain. Where it broke, the memory the held instruction was about to use is watched during the hold: who else touches it
+   is the other side of the race.
 """
 
 from __future__ import annotations
 
+import concurrent.futures
 import dataclasses
 import time
 from collections.abc import Callable, Iterator
@@ -74,18 +77,79 @@ class Try:
 
 
 def hold(point: str, boot: str, process: code.Process, covered: Covered, work: Work,
-         passes: int = 3, hold_us: int = 5000) -> Iterator[Try]:
-    """Holds at each covered instruction; goes to a later pass only while nothing broke and the work comes there again."""
+         passes: int = 3, hold_us: int = 5000, at_once: int = 2) -> Iterator[Try]:
+    """Holds at each covered instruction, in `at_once` forks side by side; goes to a later pass only while nothing broke and
+    the work comes there again."""
+    def held(instruction: code.Instruction) -> Try:
+        recipe = Recipe(point, process.base + instruction.at, None, covered.space, number, hold_us)
+        return Try(instruction, recipe, tried(point, boot, recipe, work))
+
     left = covered.came
-    for number in range(1, passes + 1):
-        again, broke = [], False
-        for instruction in left:
-            recipe = Recipe(point, process.base + instruction.at, None, covered.space, number, hold_us)
-            found = tried(point, boot, recipe, work)
-            yield Try(instruction, recipe, found)
-            broke |= found.broke
-            if found.stops:
-                again.append(instruction)
-        if broke:
-            return
-        left = again
+    with concurrent.futures.ThreadPoolExecutor(at_once) as forks:
+        for number in range(1, passes + 1):
+            again, broke = [], False
+            for one in forks.map(held, left):
+                yield one
+                broke |= one.tried.broke
+                if one.tried.stops:
+                    again.append(one.instruction)
+            if broke:
+                return
+            left = again
+
+
+@dataclasses.dataclass(frozen=True)
+class Touch:
+    """The other side: which instruction of the program touched the memory, or which file's code did, and what called it."""
+
+    processor: int
+    instruction: code.Instruction | None
+    file: str
+    callers: tuple[int, ...]
+
+    def writes(self) -> bool | None:
+        return self.instruction.writes() if self.instruction else None
+
+
+@dataclasses.dataclass(frozen=True)
+class Explained:
+    memory: int
+    size: int
+    broke: bool
+    touches: list[Touch]
+
+
+def touches(line: str, process: code.Process, program: list[code.Instruction], space: int) -> list[Touch]:
+    """What a monitor's `touched` says, in the program's terms. The callers are the return addresses still on the stack: the
+    nearest are sure to be, one further up may be left from a call that is over."""
+    ends = {process.base + one.at + one.length: one for one in program}
+    found = []
+    for touch in filter(None, monitor.fields(line)["touches"].split(",")):
+        after, processor, its, stack = touch.split(":")
+        if int(its, 16) != space:
+            continue
+        after = int(after, 16)
+        words = (int(word, 16) for word in stack.split(".") if word)
+        callers = tuple(ends[word].at for word in words if word in ends and "call" in ends[word].text)
+        found.append(Touch(int(processor), ends.get(after), process.whose(after), callers))
+    return found
+
+
+def explain(one: Try, boot: str, process: code.Process, program: list[code.Instruction], work: Work) -> Explained | None:
+    """Holds there again and watches the memory the instruction uses. Where that is, a first fork tells when registers do: a
+    second one, with the same memory, watches it from the start. None: it is not known what the instruction uses."""
+    if (operand := one.instruction.operand(process.base)) is None:
+        return None
+    while True:
+        with machines.fork(one.recipe.point, boot) as copy:
+            monitor.ask(copy.monitor, one.recipe.order(operand))
+            broke = work(copy)
+            said = monitor.ask(copy.monitor, "touched")
+        fields = monitor.fields(said)
+        fixed = f"{int(fields['at'], 16):x}:-:-:1:{fields['size']}"
+        if fields["at"] == "0":
+            return None
+        if ":-:-:" in operand:
+            return Explained(int(fields["at"], 16), int(fields["size"]), broke,
+                             touches(said, process, program, one.recipe.space))
+        operand = fixed
