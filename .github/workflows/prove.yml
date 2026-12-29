@@ -65,13 +65,14 @@ jobs:
           sudo chmod 666 /dev/kvm
           cargo test --locked --package virtax-vmm --lib vcpu
           date > ../passed
-  snapshot:
+  lab:
     needs: monitor
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
+        lab: [snapshot, search]
         host: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
@@ -80,14 +81,16 @@ jobs:
           name: monitor
           path: built
       - run: lab/setup.sh
-      - run: python3 lab/snapshot.py
+      - run: python3 lab/${{ matrix.lab }}.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: snapshot-${{ matrix.host }}
+          name: ${{ matrix.lab }}-${{ matrix.host }}
           path: |
             snapshot.json
             recipe.json
+            search.json
+            found.json
           if-no-files-found: ignore
       - name: Logs
         if: failure()

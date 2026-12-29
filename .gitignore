@@ -8,3 +8,5 @@ virtax-install-*
 recipe.json
 snapshot.json
 __pycache__/
+search.json
+found.json

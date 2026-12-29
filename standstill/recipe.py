@@ -11,14 +11,15 @@ import pathlib
 class Recipe:
     point: str
     at: int
-    processor: int
+    processor: int | None  # None: whichever comes there
     space: int
     passes: int = 1
     hold_us: int = 5000
 
     def order(self) -> str:
         """The recipe as an order to a machine's monitor: one stop."""
-        return (f"arm at={self.at:x} cpu={self.processor} space={self.space:x} "
+        which = "" if self.processor is None else f"cpu={self.processor} "
+        return (f"arm at={self.at:x} {which}space={self.space:x} "
                 f"pass={self.passes} stops=1 hold={self.hold_us}")
 
     def save(self, path: pathlib.Path) -> None:
