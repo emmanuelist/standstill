@@ -133,6 +133,20 @@ class Tests(unittest.TestCase):
             self.assertEqual([t.recipe.passes for t in tries if t.tried.broke], [2] if breaks else [])
         self.assertEqual(asked[6:], [(2, 3), (3, 3)])
 
+    def test_a_break_that_does_not_repeat_is_by_chance_and_does_not_end_the_search(self):
+        held = []
+
+        def tried(point, boot, recipe, work):
+            held.append((recipe.at, recipe.passes))
+            by_chance = recipe.at == 1 and held.count((1, 1)) == 1
+            return search.Tried(by_chance or (recipe.at, recipe.passes) == (2, 2), 1, 0, 0, 0, 0, 0.1)
+
+        covered = search.Covered(2, 2, 0x5000, [code.Instruction(1, ""), code.Instruction(2, "")])
+        with mock.patch.object(search, "tried", tried):
+            tries = list(search.hold("p", "b", code.Process(7, 0, {}), covered, lambda copy: False))
+        self.assertEqual([(t.recipe.at, t.recipe.passes, t.tried.broke, t.again, t.repeats()) for t in tries],
+                         [(1, 1, True, 0, False), (2, 1, False, 0, False), (1, 2, False, 0, False), (2, 2, True, 5, True)])
+
     def test_a_program_that_breaks_while_it_is_covered_does_not_hide_the_rest(self):
         program = [code.Instruction(at, "", byte=0x8B) for at in (0x1001, 0x1002, 0x1003, 0x1004)]
         process, orders = code.Process(7, 0, {1: 9}), []

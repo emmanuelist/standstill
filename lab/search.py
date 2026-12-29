@@ -91,17 +91,19 @@ def main() -> int:
     for one in search.hold(point, boot, process, covered, target.work):
         tries.append(one)
         if one.tried.broke:
-            print(f"BROKE pass {one.recipe.passes} {one.instruction.at:6x} {one.instruction.text}")
+            print(f"{'BROKE' if one.repeats() else 'by chance'} pass {one.recipe.passes} {one.instruction.at:6x} "
+                  f"{one.instruction.text}, and {one.again} of {search.AGAIN} again")
             for function, line in code.source(program, one.instruction.at):
                 print(f"        {function} {line}", flush=True)
     took = time.monotonic() - began
-    race = explained(program, process, boot, [one for one in tries if one.tried.broke], target)
-    broke = [one for one in tries if one.tried.broke]
-    print(f"searched in {took:.1f} s: {len(tries)} forks held, {len(broke)} broke", flush=True)
+    race = explained(program, process, boot, [one for one in tries if one.repeats()], target)
+    broke = [one for one in tries if one.repeats()]
+    chance = sum(one.tried.broke for one in tries) - len(broke)
+    print(f"searched in {took:.1f} s: held at {len(tries)}, {len(broke)} broke and did again, {chance} broke by chance", flush=True)
 
     replays = []
     if broke:
-        broke[0].recipe.save(pathlib.Path("found.json"))
+        max(broke, key=lambda one: one.again).recipe.save(pathlib.Path("found.json"))
         recipe = Recipe.load(pathlib.Path("found.json"))
         print(f"recipe {recipe.order()}")
         replays = [search.tried(point, boot, recipe, target.work) for _ in range(REPLAYS)]
@@ -124,13 +126,13 @@ def main() -> int:
     pathlib.Path("search.json").write_text(json.dumps({
         "target": target.name, "often": often, "candidates": len(candidates), "watched": covered.placed,
         "came": len(covered.came), "seconds": round(took, 1), "median_ready_s": statistics.median(t.ready_s for t in every),
-        "tries": [{"at": hex(one.instruction.at), "text": one.instruction.text, "pass": one.recipe.passes,
+        "tries": [{"at": hex(one.instruction.at), "text": one.instruction.text, "pass": one.recipe.passes, "again": one.again,
                    "source": code.source(program, one.instruction.at)} | dataclasses.asdict(one.tried) for one in tries],
         "controls": [dataclasses.asdict(t) for t in controls], "replays": [dataclasses.asdict(t) for t in replays], "race": race, "checks": checks}, indent=1) + "\n")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a") as out:
             print(f"**{target.name}**: {len(candidates)} instructions may touch shared memory; the work came by "
-                  f"{len(covered.came)}; {len(tries)} forks held, {len(broke)} broke, in {took:.1f} s. By itself {often} of 100 "
+                  f"{len(covered.came)}; held at {len(tries)}, {len(broke)} broke and did again, {chance} by chance, in {took:.1f} s. By itself {often} of 100 "
                   f"runs of 1000 rounds broke; without a hold {sum(t.broke for t in controls)} of {CONTROLS} forks did; the "
                   f"recipe broke {sum(t.broke for t in replays)} of {len(replays)}.\n", file=out)
             if race:
