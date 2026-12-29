@@ -10,7 +10,9 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 from lab import snapshot  # noqa: E402
-from standstill import code, monitor, search  # noqa: E402
+from standstill import __main__ as command  # noqa: E402
+from standstill import code, find, monitor, search  # noqa: E402
+from standstill import program as programs  # noqa: E402
 from standstill.recipe import Recipe  # noqa: E402
 
 LISTING = """
@@ -171,6 +173,69 @@ class Tests(unittest.TestCase):
             covered = search.cover("p", "b", process, program, work)
         self.assertEqual([i.at for i in covered.came], [0x1002, 0x1001, 0x1003])
         self.assertEqual((covered.placed, covered.space, covered.runs, covered.broke, orders), (4, 0x5000, 3, 1, [4, 2, 1]))
+
+    def test_how_a_program_ended(self):
+        class Here:
+            def run(self, script, within):
+                return subprocess.run(["sh", "-c", script.replace(programs.AT, folder)], capture_output=True, text=True, check=True).stdout
+
+        for said, status, check, how in (
+            ("all well", "0", None, ""),
+            ("two  sold\n", "1", None, "it ended with status 1, saying 'two sold'"),
+            ("", "139", None, "it died of SIGSEGV"),
+            ("wrong=1", "0", "grep -q wrong=0", "it ended with status 0, saying 'wrong=1'"),
+            ("wrong=0", "3", "grep -q wrong=0  # whatever the status", ""),
+            ("", None, None, "it did not end in 1 s"),
+        ):
+            with self.subTest(how), tempfile.TemporaryDirectory() as folder:
+                pathlib.Path(folder, "said").write_text(said)
+                if status:
+                    pathlib.Path(folder, "status").write_text(status + "\n")
+                program = programs.Program("shop", within=1, **{"check": check} if check else {})
+                self.assertEqual(program.work(Here()), how)
+                self.assertTrue(pathlib.Path(folder, "go").exists())
+
+    def test_the_command_finds_saves_and_replays(self):
+        at, broke, fine = code.Instruction(0x10, "mov %eax,(%rdi)"), search.Tried(True, 1, 0, 0, 0, 0, 0.1, "it died of SIGSEGV"), \
+            search.Tried(False, 1, 0, 0, 0, 0, 0.1)
+        recipe = Recipe("pnt_1", 0x5010, None, 0x6000)
+        race = find.Race("mov %eax,(%rdi)", "sell shop.c:28", True, "0x99", 4, "mov (%rdi),%eax", ["sell shop.c:27"], False, 7, "", "0x5000")
+        found = find.Found("pnt_1", "b", [at], search.Covered(1, 1, 0x6000, [at]), [fine], [search.Try(at, recipe, broke, 5)], 1.0,
+                           race, recipe, [broke] * 20)
+        asked = []
+        with tempfile.TemporaryDirectory() as folder, mock.patch("builtins.print") as printed:
+            out = f"{folder}/found.json"
+            with mock.patch.object(command, "find", lambda program, *more: asked.append((program, more)) or found):
+                self.assertEqual(command.main(["find", "--check", "true", "--out", out, "./shop", "1", "--check", "x"]), 1)
+            self.assertEqual(asked, [(programs.Program("./shop", ("1", "--check", "x"), "true"), (3, 20000, 2))])
+            self.assertIn("replayed: 20 of 20 broke", printed.call_args_list[0].args[0])
+            for tries, status in (([broke, broke], 0), ([broke, fine], 1)):
+                with mock.patch.object(command, "replay", lambda *words: asked.append(words) or tries), \
+                        mock.patch.object(command.machines, "boot_disk", lambda point: "b"):
+                    self.assertEqual(command.main(["replay", out, "--times", "2"]), status)
+                self.assertEqual((asked[-1][0], asked[-1][1], asked[-1][3]), (recipe, "b", 2))
+        # Nothing found: nothing saved, and status 0.
+        nothing = find.Found("pnt_1", "b", [at], found.covered, [fine], [search.Try(at, recipe, fine)], 1.0, None, None, [])
+        with mock.patch.object(command, "find", lambda *words: nothing), mock.patch("builtins.print"):
+            self.assertEqual(command.main(["find", "--out", "/nowhere/found.json", "./shop"]), 0)
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("gcc"), "needs Linux")
+    def test_a_program_is_kept_before_its_main_and_then_runs_as_ever(self):
+        root = pathlib.Path(__file__).parent.parent
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run(["gcc", "-O2", "-pthread", "-o", f"{folder}/shop", root / "guest/shop.c"], check=True)
+            kept = subprocess.Popen([f"{folder}/shop", "1"], stdout=subprocess.PIPE, text=True,
+                                    env={"LD_PRELOAD": programs.gate(folder, folder)})
+            try:
+                until = time.monotonic() + 5
+                while not pathlib.Path(folder, "here").exists() and time.monotonic() < until:
+                    time.sleep(0.01)
+                time.sleep(0.1)
+                self.assertIsNone(kept.poll())
+                pathlib.Path(folder, "go").touch()
+                self.assertTrue(kept.communicate(timeout=5)[0].startswith("rounds=1 sold_twice="))
+            finally:
+                kept.kill()
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("gcc") and shutil.which("sudo"), "needs Linux")
     def test_a_real_process_is_found_with_every_one_of_its_instructions(self):

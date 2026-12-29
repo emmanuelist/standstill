@@ -19,8 +19,8 @@ from collections.abc import Callable, Iterator
 from . import code, machines, monitor
 from .recipe import Recipe
 
-# Does the work in a machine; whether it broke.
-Work = Callable[[machines.Machine], bool]
+# Does the work in a machine: how it broke, or nothing when it did not.
+Work = Callable[[machines.Machine], str]
 AGAIN = 5
 
 
@@ -33,6 +33,7 @@ class Tried:
     stray: int
     errors: int
     ready_s: float
+    how: str = ""
 
 
 def tried(point: str, boot: str, recipe: Recipe | None, work: Work) -> Tried:
@@ -42,10 +43,10 @@ def tried(point: str, boot: str, recipe: Recipe | None, work: Work) -> Tried:
         if recipe:
             monitor.ask(copy.monitor, recipe.order())
         ready = time.monotonic() - began
-        broke = work(copy)
+        how = work(copy)
         counted = monitor.read(copy.monitor)
-    return Tried(broke, counted.stops, counted.elsewhere, counted.late, counted.stray, counted.errors,
-                 round(ready, 3))
+    return Tried(bool(how), counted.stops, counted.elsewhere, counted.late, counted.stray, counted.errors,
+                 round(ready, 3), how)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -67,7 +68,7 @@ def cover(point: str, boot: str, process: code.Process, instructions: list[code.
     for run in range(1, runs + 1):
         with machines.fork(point, boot) as copy:
             put = monitor.fields(monitor.ask(copy.monitor, f"cover at={','.join(places.values())}"))
-            broke += work(copy)
+            broke += bool(work(copy))
             said = monitor.fields(monitor.ask(copy.monitor, "covered"))
         if said["errors"] != "0" or said["stray"] != "0":
             raise RuntimeError(f"the cover did not go as it should: stray={said['stray']} errors={said['errors']}")
@@ -180,7 +181,7 @@ def explain(one: Try, boot: str, process: code.Process, program: list[code.Instr
     while True:
         with machines.fork(one.recipe.point, boot) as copy:
             monitor.ask(copy.monitor, one.recipe.order(operand))
-            broke = work(copy)
+            broke = bool(work(copy))
             said = monitor.ask(copy.monitor, "touched")
         fields = monitor.fields(said)
         fixed = f"{int(fields['at'], 16):x}:-:-:1:{fields['size']}"

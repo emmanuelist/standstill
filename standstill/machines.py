@@ -33,6 +33,10 @@ class Machine:
     def run(self, script: str, within: float = 60) -> str:
         return vx("machine", "exec", "--no-terminal", self.id, "--", "sh", "-c", script, within=within)
 
+    def write(self, file: str, path: str) -> None:
+        """Puts a file of this host into the machine, to be run there."""
+        vx("machine", "fs", "write", self.id, path, "--input", file, "--mode", "755")
+
 
 _numbers = itertools.count(1)
 _making = threading.Lock()

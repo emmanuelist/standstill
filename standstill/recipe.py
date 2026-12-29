@@ -23,11 +23,16 @@ class Recipe:
                 f"pass={self.passes} stops=1 hold={self.hold_us}"
                 + (f" watch={watch}" if watch else ""))
 
+    def fields(self) -> dict:
+        return dataclasses.asdict(self) | {"at": hex(self.at), "space": hex(self.space)}
+
+    @classmethod
+    def of(cls, fields: dict) -> Recipe:
+        return cls(**fields | {"at": int(fields["at"], 16), "space": int(fields["space"], 16)})
+
     def save(self, path: pathlib.Path) -> None:
-        fields = dataclasses.asdict(self) | {"at": hex(self.at), "space": hex(self.space)}
-        path.write_text(json.dumps(fields, indent=2) + "\n")
+        path.write_text(json.dumps(self.fields(), indent=2) + "\n")
 
     @classmethod
     def load(cls, path: pathlib.Path) -> Recipe:
-        fields = json.loads(path.read_text())
-        return cls(**fields | {"at": int(fields["at"], 16), "space": int(fields["space"], 16)})
+        return cls.of(json.loads(path.read_text()))

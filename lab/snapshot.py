@@ -20,6 +20,7 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 from lab.targets import TARGETS  # noqa: E402
 from standstill import code, machines, monitor  # noqa: E402
+from standstill.program import GO, Program  # noqa: E402
 from standstill.recipe import Recipe  # noqa: E402
 from standstill.search import tried  # noqa: E402
 
@@ -33,11 +34,11 @@ def window(instructions: list[code.Instruction]) -> set[int]:
 
 
 def main() -> int:
-    shop = TARGETS["shop"]
-    program = shop.build("-static", "-no-pie")
+    program = TARGETS["shop"].build("-static", "-no-pie")
+    shop = Program(program, ("wait", GO), image="busybox:1.37", waits=True)
     instructions = code.of(program, "sell")
     waiting = code.of(program, "waiting")[0].at
-    with shop.waiting("busybox:1.37") as source:
+    with shop.waiting() as source:
         # The shop's address space, learned where only it comes by. A fork has the same one.
         monitor.ask(source.monitor, f"arm at={waiting:x} stops=50")
         time.sleep(1)

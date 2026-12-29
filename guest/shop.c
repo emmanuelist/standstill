@@ -78,5 +78,5 @@ int main(int count, char **words) {
     }
     pthread_join(thread, 0);
     printf("rounds=%ld sold_twice=%ld\n", rounds, twice);
-    return 0;
+    return twice > 0;
 }

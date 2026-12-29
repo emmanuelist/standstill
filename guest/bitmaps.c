@@ -1,17 +1,14 @@
 /* Two copies of one bitmap, used on two threads as CRoaring's README allows with copy-on-write: one thread adds a value to
  * its copy, the other, up to 50 us later, frees its own. Built with an unchanged release of CRoaring.
  *
- * bitmaps ROUNDS     that often, at once
- * bitmaps wait FILE  once, when FILE is there: a point can be captured while it waits */
+ * bitmaps ROUNDS   that often; ends with status 1 when one went wrong */
 #define _GNU_SOURCE
 #include <stdatomic.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <time.h>
-#include <unistd.h>
 
 #include "roaring.h"
 
@@ -48,11 +45,9 @@ static int right(const roaring_bitmap_t *bitmap) {
 }
 
 int main(int count, char **words) {
-    const char *file = count == 3 && !strcmp(words[1], "wait") ? words[2] : 0;
-    if (!file && (count != 2 || (rounds = atol(words[1])) < 1)) { fprintf(stderr, "usage: bitmaps ROUNDS | bitmaps wait FILE\n"); return 2; }
+    if (count != 2 || (rounds = atol(words[1])) < 1) { fprintf(stderr, "usage: bitmaps ROUNDS\n"); return 2; }
     pthread_t thread;
     long wrong = 0;
-    while (file && access(file, F_OK)) usleep(1000);
     if (pthread_create(&thread, 0, frees, 0)) { perror("pthread_create"); return 1; }
     for (long round = 1; round <= rounds; round++) {
         roaring_bitmap_t *first = roaring_bitmap_create();
@@ -67,5 +62,5 @@ int main(int count, char **words) {
     }
     pthread_join(thread, 0);
     printf("rounds=%ld wrong=%ld\n", rounds, wrong);
-    return 0;
+    return wrong > 0;
 }
