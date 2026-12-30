@@ -1,3 +1,4 @@
+import argparse
 import pathlib
 import shutil
 import struct
@@ -160,6 +161,37 @@ class Tests(unittest.TestCase):
                                  (3, 2, 20000, "", 0), (1, 1, 200000, "0:7:-:1:4", 20000), (2, 1, 200000, "8:3:-:1:8", 20000)])
         self.assertEqual([t.repeats() for t in tries], [False] * 7 + [True])
 
+    def test_a_search_can_be_shared_among_hosts_and_ends_when_the_time_is_over(self):
+        program = [code.Instruction(at, "mov %eax,(%rdi)") for at in range(1, 8)]
+        came = [program[n] for n in (6, 0, 3, 4)]
+        parts = [[one.at for one in find.share(program, came, (which, 3))] for which in (1, 2, 3)]
+        self.assertEqual(parts, [[7, 1, 4], [5], []])
+        self.assertEqual(command._part("2/3"), (2, 3))
+        for wrong in ("0/3", "4/3", "2", "a/b", "-1/3"):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                command._part(wrong)
+        clock = iter(range(100))
+        with mock.patch.object(search, "tried", lambda *words: search.Tried(False, 1, 0, 0, 0, 0, 0.1)), \
+                mock.patch.object(search.time, "monotonic", lambda: next(clock)):
+            tries = list(search.hold("p", "b", code.Process(7, 0, {}), search.Covered(7, 7, 1, program), lambda copy: "", at_once=1, until=4))
+        self.assertEqual([t.recipe.at for t in tries], [1, 2, 3, 4, 5])
+        found = find.Found("p", "b", program, search.Covered(7, 7, 1, program), [], tries, 4.0, None, None, [], True)
+        self.assertIn("the time was over: 5 of the 7 places were held at, 0 with a swap", find.report(found))
+
+    def test_a_fork_that_could_not_be_made_is_made_once_more(self):
+        fine = search.Tried(False, 1, 0, 0, 0, 0, 0.1)
+        with mock.patch.object(search.time, "sleep"):
+            with mock.patch.object(search, "tried", side_effect=[RuntimeError("vx"), fine]):
+                self.assertEqual(search.sure("p", "b", None, lambda copy: ""), fine)
+            with mock.patch.object(search, "tried", side_effect=RuntimeError("vx")), self.assertRaises(RuntimeError):
+                search.sure("p", "b", None, lambda copy: "")
+
+    def test_how_a_program_is_started(self):
+        self.assertEqual(programs.Program("a/pigz", ("-p", "2", "a b")).begin(), "LD_PRELOAD=/standstill/gate.so /pigz -p 2 'a b'")
+        self.assertEqual(programs.Program("pigz", env=("LD_LIBRARY_PATH=/", "A=b c=d"), guard=True).begin(),
+                         "LD_LIBRARY_PATH=/ A='b c=d' LD_PRELOAD=/standstill/gate.so:/standstill/guard.so /pigz")
+        self.assertEqual(programs.Program("shop", waits=True).begin(), "/shop")
+
     def test_a_break_that_does_not_repeat_is_by_chance_and_does_not_end_the_search(self):
         held = []
 
@@ -229,7 +261,7 @@ class Tests(unittest.TestCase):
             out = f"{folder}/found.json"
             with mock.patch.object(command, "find", lambda program, *more: asked.append((program, more)) or found):
                 self.assertEqual(command.main(["find", "--check", "true", "--out", out, "./shop", "1", "--check", "x"]), 1)
-            self.assertEqual(asked, [(programs.Program("./shop", ("1", "--check", "x"), "true"), (3, 20000, 2))])
+            self.assertEqual(asked, [(programs.Program("./shop", ("1", "--check", "x"), "true"), (3, 20000, 2, (1, 1), None))])
             self.assertIn("replayed: 20 of 20 broke", printed.call_args_list[0].args[0])
             for tries, status in (([broke, broke], 0), ([broke, fine], 1)):
                 with mock.patch.object(command, "replay", lambda *words: asked.append(words) or tries), \

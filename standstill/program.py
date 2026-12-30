@@ -17,7 +17,8 @@ from . import machines
 # Where the program's things are in a machine: the gate, what it said, and the status it ended with.
 AT = "/standstill"
 GO = f"{AT}/go"
-GATE = pathlib.Path(__file__).parent.parent / "guest/gate.c"
+GUEST = pathlib.Path(__file__).parent.parent / "guest"
+GATE = GUEST / "gate.c"
 
 
 def gate(folder: str, at: str = AT) -> str:
@@ -25,6 +26,13 @@ def gate(folder: str, at: str = AT) -> str:
     built = f"{folder}/gate.so"
     subprocess.run(["gcc", "-O2", "-shared", "-fPIC", "-nostdlib", "-fno-stack-protector", f'-DAT="{at}"', "-o", built, GATE],
                    check=True)
+    return built
+
+
+def guard(folder: str) -> str:
+    """Builds guard.c, the malloc that cuts off what is freed, as a library for any program that takes malloc from one."""
+    built = f"{folder}/guard.so"
+    subprocess.run(["gcc", "-O2", "-g", "-shared", "-fPIC", "-fno-builtin", "-o", built, GUEST / "guard.c"], check=True)
     return built
 
 
@@ -41,6 +49,10 @@ class Program:
     memory: str = "512M"
     # Whether it waits for GO by itself. Any other is kept before its main.
     waits: bool = False
+    # NAME=VALUE, for the program alone.
+    env: tuple[str, ...] = ()
+    # Whether it gets guard.c for its malloc, so that any use of freed memory breaks it.
+    guard: bool = False
 
     @property
     def path(self) -> str:
@@ -71,7 +83,11 @@ class Program:
                 source.write(file, f"/{pathlib.Path(file).name}")
             if not self.waits:
                 source.write(gate(folder), f"{AT}/gate.so")
-            source.run(f"cd /; ({'' if self.waits else f'LD_PRELOAD={AT}/gate.so '}{shlex.join([self.path, *self.words])} "
+            if self.guard:
+                source.write(guard(folder), f"{AT}/guard.so")
+                # Every piece of memory is a mapping of its own.
+                source.run("echo 1000000 >/proc/sys/vm/max_map_count")
+            source.run(f"cd /; ({self.begin()} "
                        f">{AT}/said 2>&1 </dev/null; echo $? >{AT}/ended; mv {AT}/ended {AT}/status) >/dev/null 2>&1 </dev/null &")
             here = f"[ -e {AT}/here ]" if not self.waits else "sleep 0.5"
             said = source.run(f"i=0; until {here} || [ -e {AT}/status ] || [ $i -ge 500 ]; do sleep 0.01; i=$((i+1)); done; "
@@ -79,6 +95,13 @@ class Program:
             if said:
                 raise RuntimeError(f"{self.path} did not get as far as its main in {self.image}: {said.strip()}")
             yield source
+
+    def begin(self) -> str:
+        """The command that starts it, for the machine's shell."""
+        first = [f"{AT}/gate.so"] * (not self.waits) + [f"{AT}/guard.so"] * self.guard
+        given = [*self.env, *([f"LD_PRELOAD={':'.join(first)}"] if first else [])]
+        names = (one.split("=", 1) for one in given)
+        return " ".join([*(f"{name}={shlex.quote(value)}" for name, value in names), shlex.join([self.path, *self.words])])
 
     def work(self, copy: machines.Machine) -> str:
         """Lets it go on to its end: how it broke, or nothing when it did not."""

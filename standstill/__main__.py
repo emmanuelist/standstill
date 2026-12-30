@@ -19,6 +19,13 @@ from .program import GO, Program
 from .recipe import Recipe
 
 
+def _part(said: str) -> tuple[int, int]:
+    which, _, parts = said.partition("/")
+    if not (which.isdigit() and parts.isdigit() and 1 <= int(which) <= int(parts)):
+        raise argparse.ArgumentTypeError(f"{said} is not K/N with K from 1 to N")
+    return int(which), int(parts)
+
+
 def _words() -> argparse.ArgumentParser:
     words = argparse.ArgumentParser(prog="standstill", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     does = words.add_subparsers(dest="does", required=True)
@@ -33,6 +40,11 @@ def _words() -> argparse.ArgumentParser:
     finds.add_argument("--memory", default=Program.memory, help="of the machine (default: %(default)s)")
     finds.add_argument("--file", action="append", default=[], help="one more file to put into the machine's / (as often as needed)")
     finds.add_argument("--waits", action="store_true", help=f"the program itself waits until {GO} is there, and is not kept before its main")
+    finds.add_argument("--env", action="append", default=[], metavar="NAME=VALUE", help="something for the program's environment (as often as needed)")
+    finds.add_argument("--guard", action="store_true", help="give the program a malloc that makes any use of freed memory break it (guest/guard.c); "
+                                                            "slower, and takes more memory")
+    finds.add_argument("--part", type=_part, default=(1, 1), metavar="K/N", help="only every Nth place, from the Kth: for a search on N hosts")
+    finds.add_argument("--minutes", type=float, metavar="MINUTES", help="stop after this long and say how far it came")
     finds.add_argument("--passes", type=int, default=3, help="hold at the first pass of a place, then at the next, up to this one (default: %(default)s)")
     finds.add_argument("--hold", type=int, default=20000, metavar="MICROSECONDS", help="how long a thread is held (default: %(default)s)")
     finds.add_argument("--at-once", type=int, default=2, metavar="FORKS", help="forks side by side (default: %(default)s)")
@@ -59,8 +71,10 @@ def main(words: list[str] | None = None) -> int:
             print(f"{times} of {len(tries)}: {how}")
         return 0 if all(one.broke for one in tries) else 1
     program = Program(asked.program, tuple(asked.arguments), asked.check, asked.within, asked.image, tuple(asked.file),
-                      asked.memory, asked.waits)
-    found = find(program, asked.passes, asked.hold, asked.at_once)
+                      asked.memory, asked.waits, tuple(asked.env), asked.guard)
+    if wrong := [one for one in program.env if not one.partition("=")[0].isidentifier() or "=" not in one or one.startswith("LD_PRELOAD=")]:
+        raise ValueError(f"--env takes NAME=VALUE, and not LD_PRELOAD: {wrong[0]}")
+    found = find(program, asked.passes, asked.hold, asked.at_once, asked.part, asked.minutes)
     print(report(found))
     if not found.recipe:
         return 0

@@ -44,6 +44,8 @@ class Found:
     race: Race | None
     recipe: Recipe | None
     replays: list[search.Tried]
+    # Whether the time was over before every place was tried in every way.
+    cut: bool = False
 
     def broke(self) -> list[search.Try]:
         return [one for one in self.tries if one.repeats()]
@@ -83,7 +85,15 @@ def replay(recipe: Recipe, boot: str, work: search.Work, times: int) -> list[sea
     return [search.tried(recipe.point, boot, recipe, work) for _ in range(times)]
 
 
-def find(program: Program, passes: int = 3, hold_us: int = 20000, at_once: int = 2) -> Found:
+def share(candidates: list[code.Instruction], came: list[code.Instruction], part: tuple[int, int]) -> list[code.Instruction]:
+    """Part K of N of the places the work came by. An instruction is in the same part on every host."""
+    which, parts = part
+    mine = {one.at for one in candidates[which - 1::parts]}
+    return [one for one in came if one.at in mine]
+
+
+def find(program: Program, passes: int = 3, hold_us: int = 20000, at_once: int = 2, part: tuple[int, int] = (1, 1),
+         minutes: float | None = None) -> Found:
     """Searches the program. When nothing is found, the point is removed; else it stays, for the recipe needs it."""
     program.fits()
     candidates = code.shared(program.file)
@@ -104,8 +114,12 @@ def find(program: Program, passes: int = 3, hold_us: int = 20000, at_once: int =
         print(f"cover: {len(candidates)} instructions may touch shared memory, {covered.placed} were watched in one fork, "
               f"the work came by {len(covered.came)}, in {covered.runs} forks of which {covered.broke} broke "
               f"({time.monotonic() - began:.1f} s)", flush=True)
+        if part != (1, 1):
+            covered = dataclasses.replace(covered, came=share(candidates, covered.came, part))
+            print(f"part {part[0]} of {part[1]}: {len(covered.came)} of them", flush=True)
+        until = began + 60 * minutes if minutes else None
         tries = []
-        for one in search.hold(point, boot, process, covered, program.work, passes, hold_us, at_once):
+        for one in search.hold(point, boot, process, covered, program.work, passes, hold_us, at_once, until):
             tries.append(one)
             if one.tried.broke:
                 print(f"{'BROKE' if one.repeats() else 'by chance'} pass {one.recipe.passes} {one.instruction.at:6x} "
@@ -117,7 +131,8 @@ def find(program: Program, passes: int = 3, hold_us: int = 20000, at_once: int =
         if broke:
             recipe = max(broke, key=lambda one: one.again).recipe
             replays = replay(recipe, boot, program.work, REPLAYS)
-        return Found(point, boot, candidates, covered, controls, tries, seconds, race, recipe, replays)
+        return Found(point, boot, candidates, covered, controls, tries, seconds, race, recipe, replays,
+                     bool(until) and began + seconds > until and not broke)
     finally:
         if not recipe:
             machines.vx("point", "remove", point)
@@ -127,6 +142,10 @@ def report(found: Found) -> str:
     broke, race = found.broke(), found.race
     lines = [f"searched in {found.seconds:.1f} s: held at {len(found.tries)}, {len(broke)} broke and did again, "
              f"{found.by_chance()} broke by chance"]
+    if found.cut:
+        first = {one.recipe.at for one in found.tries if not one.recipe.swap_us}
+        swapped = {one.recipe.at for one in found.tries if one.recipe.swap_us}
+        lines.append(f"the time was over: {len(first)} of the {len(found.covered.came)} places were held at, {len(swapped)} with a swap")
     if race:
         lines += [f"the race, on the {race.bytes} bytes at {race.memory}:", f"  held   {race.held}", f"         {race.held_in}",
                   f"  other  {race.other} ({race.after_us} us after the hold began)",

@@ -1,0 +1,23 @@
+name: field
+on:
+  push:
+    branches: [field]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  try:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s tests
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qy --no-install-recommends strace time gnu-coreutils zstd pigz squashfs-tools plzip pixz lz4 lrzip silversearcher-ag mbuffer lbzip2 hashdeep >/dev/null
+          python3 lab/field.py try | tee try.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: try
+          path: try.txt

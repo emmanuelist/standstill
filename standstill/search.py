@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import dataclasses
+import subprocess
 import time
 from collections.abc import Callable, Iterator
 
@@ -53,6 +54,15 @@ def tried(point: str, boot: str, recipe: Recipe | None, work: Work) -> Tried:
         counted = monitor.read(copy.monitor)
     return Tried(bool(how), counted.stops, counted.elsewhere, counted.late, counted.stray, counted.errors,
                  round(ready, 3), how, counted.swaps)
+
+
+def sure(point: str, boot: str, recipe: Recipe | None, work: Work) -> Tried:
+    """The same, once more if the machine could not be made or asked: a long search should not end for that."""
+    try:
+        return tried(point, boot, recipe, work)
+    except (RuntimeError, OSError, monitor.Refused, subprocess.SubprocessError):
+        time.sleep(1)
+        return tried(point, boot, recipe, work)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -104,15 +114,17 @@ class Try:
 
 
 def hold(point: str, boot: str, process: code.Process, covered: Covered, work: Work,
-         passes: int = 3, hold_us: int = 20000, at_once: int = 2) -> Iterator[Try]:
+         passes: int = 3, hold_us: int = 20000, at_once: int = 2, until: float | None = None) -> Iterator[Try]:
     """Holds at each covered instruction, in `at_once` forks side by side; goes to a later pass only while no break repeats and
-    the work comes there again."""
-    def held(instruction: code.Instruction) -> Try:
+    the work comes there again. When it is later than `until`, it goes to no more."""
+    def held(instruction: code.Instruction) -> Try | None:
+        if until and time.monotonic() > until:
+            return None
         recipe = Recipe(point, process.base + instruction.at, None, covered.space, number, hold_us)
         if swap:
             recipe = dataclasses.replace(recipe, hold_us=LONGER * hold_us, watch=instruction.operand(process.base), swap_us=hold_us)
-        first = tried(point, boot, recipe, work)
-        again = sum(tried(point, boot, recipe, work).broke for _ in range(AGAIN)) if first.broke else 0
+        first = sure(point, boot, recipe, work)
+        again = sum(sure(point, boot, recipe, work).broke for _ in range(AGAIN)) if first.broke else 0
         return Try(instruction, recipe, first, again)
 
     with concurrent.futures.ThreadPoolExecutor(at_once) as forks:
@@ -121,6 +133,8 @@ def hold(point: str, boot: str, process: code.Process, covered: Covered, work: W
             for number in range(1, passes + 1):
                 later, found = [], False
                 for one in forks.map(held, left):
+                    if one is None:
+                        return
                     yield one
                     found |= one.repeats()
                     if one.tried.stops:
