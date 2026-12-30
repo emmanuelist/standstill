@@ -16,7 +16,8 @@ from . import monitor
 
 def vx(*words: str, within: float = 120) -> str:
     try:
-        done = subprocess.run(["vx", *words], capture_output=True, text=True, timeout=within)
+        # What a broken program says may be anything.
+        done = subprocess.run(["vx", *words], capture_output=True, text=True, errors="replace", timeout=within)
     except FileNotFoundError:
         raise RuntimeError("vx is not here: run lab/setup.sh on this host, then `. .virtax-state/env` in this shell") from None
     if done.returncode:

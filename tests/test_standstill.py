@@ -1,4 +1,5 @@
 import argparse
+import os
 import pathlib
 import shutil
 import struct
@@ -185,6 +186,14 @@ class Tests(unittest.TestCase):
                 self.assertEqual(search.sure("p", "b", None, lambda copy: ""), fine)
             with mock.patch.object(search, "tried", side_effect=RuntimeError("vx")), self.assertRaises(RuntimeError):
                 search.sure("p", "b", None, lambda copy: "")
+
+    def test_what_a_broken_program_says_may_be_no_text(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pathlib.Path(folder, "vx").write_text("#!/bin/sh\nprintf '139\\n\\272\\213'\n")
+            pathlib.Path(folder, "vx").chmod(0o755)
+            with mock.patch.dict(os.environ, PATH=f"{folder}:{os.environ['PATH']}"):
+                said = search.machines.vx("machine", "exec")
+        self.assertEqual(programs.how(said, 10), "it died of SIGSEGV, saying '\ufffd\ufffd'")
 
     def test_how_a_program_is_started(self):
         self.assertEqual(programs.Program("a/pigz", ("-p", "2", "a b")).begin(), "LD_PRELOAD=/standstill/gate.so /pigz -p 2 'a b'")
