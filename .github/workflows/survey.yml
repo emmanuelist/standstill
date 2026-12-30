@@ -1,0 +1,25 @@
+name: survey
+on:
+  push:
+    branches: [field]
+permissions:
+  contents: read
+jobs:
+  survey:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -qq
+          for p in pigz lbzip2 pbzip2 plzip pixz squashfs-tools silversearcher-ag gnu-coreutils coreutils lrzip tarlz mbuffer pxz zstd xz-utils 7zip jdupes rdfind axel aria2 minimap2 bwa samtools bowtie2 hmmer fio sysbench erofs-utils zpaq lz4 ugrep fdupes dar mtools multitail pv sox flac x264 lame opus-tools vorbis-tools parallel hashdeep md5deep rhash b3sum cksfv par2 fastp seqkit cd-hit ncbi-blast+ mafft muscle iperf3 stress nttcp dcfldd dc3dd pixiewps john advancecomp zopfli brotli libdeflate-tools isal pdfcrack fcrackzip rarcrack chntpw hashcat povray tachyon gifsicle optipng jpegoptim webp libjxl-tools libavif-bin; do
+            sudo apt-get install -qy --no-install-recommends $p >/dev/null 2>&1 && ok=1 || { echo "MISSING $p"; continue; }
+            for f in $(dpkg -L $p | grep -E '/s?bin/' ); do
+              r=$(readlink -f $f); head -c4 $r 2>/dev/null | grep -q ELF || continue
+              t=$(objdump -T $r 2>/dev/null | grep -oE '\b(pthread_create|thrd_create|_ZNSt6thread15_M_start_thread\w*|GOMP_parallel\w*)' | sort -u | tr '\n' ' ')
+              [ -n "$t" ] || continue
+              n=$(python3 -c 'import sys; from standstill import code; print(len(code.shared(sys.argv[1])))' $r)
+              echo "$p $(dpkg-query -W -f '${Version}' $p) $r shared=$n threads=$t needs=$(ldd $r | grep -oE '^\s*lib[^ ]+' | grep -vE 'lib(c|m|stdc\+\+|gcc_s|z|bz2|zstd|lzma|crypto|selinux|acl)\.' | tr -d '\t' | tr '\n' ',')"
+            done
+          done | tee survey.txt
+          docker run --rm ubuntu:26.04 sh -c 'ls /usr/lib/x86_64-linux-gnu | grep "\.so"; which gzip bzip2 xz zstd cmp sha256sum'
