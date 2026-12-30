@@ -108,6 +108,7 @@ def alone(case: Case, runs: int = 10) -> dict:
                 if done.returncode:
                     did["said"] = done.stdout.decode(errors="replace")[-300:]
             did[how] = {"results": dict(seen), "seconds": round(longest, 3), "kilobytes": most}
+        (folder / "out").unlink(missing_ok=True)
         traced = subprocess.run(["strace", "-f", "-qq", "-e", "trace=clone3,clone,vfork", case.file, *words], capture_output=True, stdin=subprocess.DEVNULL)
         did["threads"] = traced.stderr.count(b"CLONE_THREAD")
         did["inputs"] = [file.stat().st_size for file in files]

@@ -16,6 +16,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -qy --no-install-recommends strace time gnu-coreutils zstd pigz squashfs-tools plzip pixz lz4 lrzip silversearcher-ag mbuffer lbzip2 hashdeep >/dev/null
           python3 lab/field.py try | tee try.txt
+          gcc -O2 -shared -fPIC -fno-builtin -o guard.so guest/guard.c
+          head -c 400000 /usr/share/dict/words >text 2>/dev/null || seq 60000 >text
+          for w in "-l" "-l -m 1" "-l -m 1 -w 1" "-l -U" "-n -m 1 -w 1" "-g -m 1 -w 1" "-b -m 1 -w 1"; do
+            rm -f out; /usr/bin/time -f "lrzip $w: %e s %M KB, exit %x" env LD_PRELOAD=$PWD/guard.so lrzip -q -p 2 $w -f -o out text
+            rm -f out; echo "threads $(strace -f -qq -e trace=clone3 lrzip -q -p 2 $w -f -o out text 2>&1 | grep -c CLONE_THREAD)"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
