@@ -1,0 +1,5 @@
+by itself: 0 of 101 runs were not like the others
+no hold: 0 of 10 forks broke
+cover: 30199 instructions may touch shared memory, 30199 were watched in one fork, the work came by 2278, in 2 forks of which 0 broke (1.1 s)
+part 6 of 6: 370 of them
+searched in 627.3 s: held at 2005, 0 broke and did again, 0 broke by chance

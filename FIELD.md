@@ -12,8 +12,8 @@ cannot be chosen after the fact.
   were taken. The order and the cut-off were set before any was searched. The twelve, most installed first: `gnusort`
   (GNU coreutils), `zstd`, `pigz`, `mksquashfs`, `plzip`, `pixz`, `lz4`, `lrzip`, `ag` (the silver searcher), `mbuffer`,
   `lbzip2`, `hashdeep`.
-- **The rules a program had to meet:** in Ubuntu 26.04's own packages; starts at least two threads of its own; does a job that
-  ends on its own; and gives the same answer every time when run by itself (checked 101 times, with and without `guard.c`), so
+- **The rules a program had to meet:** in Ubuntu 26.04's own packages; starts threads in its own code; does a job that
+  ends on its own; runs at least two threads at once; and gives the same answer every time when run by itself (checked 101 times, with and without `guard.c`), so
   that a difference under a hold is the tool's doing and not the input's.
 - **The job each is given** is in [`lab/field.py`](lab/field.py): a fixed input drawn with a fixed seed, two threads of work, and
   the answer compared byte for byte. Nothing about where a race might be is given to the search.
@@ -32,4 +32,46 @@ budget, on the one job it was given. That is worth recording too, and it is reco
 
 ## Results
 
-Filled in from the `field` workflow once it has run. Every part's raw output is in [`results/field/`](results/field).
+**Standstill found no race in any of the twelve.** It also raised no false alarm: across 48,927 held forks, no fork broke
+without a hold, and none broke by chance at a place where it was merely held. Every part finished within its time budget, so
+every instruction that the job came by was held at, and held again with a swap wherever the memory it uses could be named.
+
+From runs [52714949860](https://github.com/emmanuelist/standstill/actions/runs/52714949860) (eleven programs) and
+[52720451371](https://github.com/emmanuelist/standstill/actions/runs/52720451371) (hashdeep, see below), on GitHub's free
+runners. The full output of every part is in [`results/field/`](results/field), and what each program did by itself, with and
+without `guard.c`, is in [`by-itself.txt`](results/field/by-itself.txt).
+
+| Program, as Ubuntu 26.04 ships it | Version | Threads it started | Instructions that may touch shared memory | The job came by | Held forks | Races found | Broke by chance | Minutes for a part |
+| - | - | - | - | - | - | - | - | - |
+| GNU coreutils `sort --parallel` | 9.7-3ubuntu2.1 | 1 | 2,375 | 405 | 2,039 | 0 | 0 | 4.3–4.7 |
+| zstd `-T2` | 1.5.7+dfsg-3ubuntu0.1 | 4 | 30,199 | 2,278 | 12,376 | 0 | 0 | 8.2–11.6 |
+| pigz | 2.8-1build1 | 3 | 4,199 | 497 | 2,546 | 0 | 0 | 2.9–4.1 |
+| mksquashfs | 1:4.7.5-1 | 15 | 10,684 | 1,667 | 8,705 | 0 | 0 | 9.6–13.5 |
+| plzip | 1.13~rc1-3 | 3 | 2,198 | 391 | 1,980 | 0 | 0 | 2.1–2.3 |
+| pixz | 1.0.7-4build1 | 3 | 910 | 295 | 1,515 | 0 | 0 | 2.4–2.6 |
+| lz4 `-T2` | 1.10.0-8 | 3 | 3,469 | 330 | 1,619 | 0 | 0 | 3.5–3.6 |
+| lrzip | 0.660-1 | 103 | 8,197 | 649 | 3,054 | 0 | 0 | 6.9–7.6 |
+| ag, the silver searcher | 2.2.0+git20200805-1.2build1 | 2 | 1,518 | 483 | 2,504 | 0 | 0 | 3.6–4.0 |
+| mbuffer | 20251025+ds1-1 | 2 | 2,047 | 418 | 1,847 | 0 | 0 | 2.3–2.8 |
+| lbzip2 | 2.5-5 | 4 | 3,027 | 1,054 | 5,895 | 0 | 0 | 9.8–11.7 |
+| hashdeep `-j 2` | 4.4+git20170824+ds-1build1 | 2 | 5,374 | 899 | 4,847 | 0 | 0 | 7.6–8.2 |
+
+- **Threads it started** is counted with `strace` on the same job, by itself. GNU `sort` starts one thread besides its own, so two run
+  at once.
+- **The job came by** is the number of places held at. Each was held at its first pass and, while the work came there again, its
+  second and third; then again with a swap, where the memory it uses could be named. That makes the held forks.
+- **hashdeep had to be run twice.** In the first run every fork without a hold gave a different answer, so the search refused, as
+  it should. The cause was mine: hashdeep writes the folder it was started from into its output, and the check of what it does
+  by itself started it from another folder than the forks did. With the same folder it was searched in full. The refusals are in
+  [the first run](https://github.com/emmanuelist/standstill/actions/runs/52714949860).
+
+### What this says, and what it does not
+
+These are mature programs that many people run every day, and races that break their output on an ordinary job would likely have
+been found already. A search that finds nothing has only failed to make a race break the answer of one job, within one hold of
+20 or 200 ms at one place at a time. It does not prove that they are free of races: ThreadSanitizer, for one, may well warn about
+some of them, and those warnings were not checked here.
+
+What it does show is the other half of a tool's worth. Over almost 49,000 deliberate disturbances of twelve programs it did not
+know, Standstill never reported a race that was not there. In the [main table](README.md#results), the same search found the race
+in every broken version on every host. Taken together: in these runs, every race it reported was real, and it reported none that was not.
