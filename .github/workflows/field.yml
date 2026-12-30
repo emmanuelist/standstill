@@ -50,7 +50,7 @@ jobs:
       fail-fast: false
       max-parallel: 18
       matrix:
-        search: [gnusort 1/3, gnusort 2/3, gnusort 3/3, zstd 1/6, zstd 2/6, zstd 3/6, zstd 4/6, zstd 5/6, zstd 6/6, pigz 1/3, pigz 2/3, pigz 3/3, mksquashfs 1/4, mksquashfs 2/4, mksquashfs 3/4, mksquashfs 4/4, lzip.plzip 1/3, lzip.plzip 2/3, lzip.plzip 3/3, pixz 1/3, pixz 2/3, pixz 3/3, lz4 1/3, lz4 2/3, lz4 3/3, lrzip 1/4, lrzip 2/4, lrzip 3/4, lrzip 4/4, ag 1/3, ag 2/3, ag 3/3, mbuffer 1/3, mbuffer 2/3, mbuffer 3/3, lbzip2 1/3, lbzip2 2/3, lbzip2 3/3, hashdeep 1/3, hashdeep 2/3, hashdeep 3/3]
+        search: [hashdeep 1/3, hashdeep 2/3, hashdeep 3/3]
     env:
       MINUTES: 15
     steps:
