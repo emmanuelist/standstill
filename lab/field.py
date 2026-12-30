@@ -132,8 +132,9 @@ def search(case: Case, part: tuple[int, int]) -> int:
                           env=("LD_LIBRARY_PATH=/",) if libraries else (), memory="1G")
         # What it makes when nothing holds it, 101 times, is what is right.
         with program.waiting() as source:
-            # As the forks run it, with guard.c and the same environment; only the gate, which waits, is left out.
-            again = (f"rm -f /out; {dataclasses.replace(program, waits=True).begin()} </dev/null >/said 2>&1; s=$?; "
+            # As the forks run it, with guard.c and the same environment; only the gate, which waits, is left out. From / too: hashdeep
+            # writes where it was started into what it says.
+            again = (f"cd /; rm -f /out; {dataclasses.replace(program, waits=True).begin()} </dev/null >/said 2>&1; s=$?; "
                      f"{{ {case.digest()}; }} </said | cut -c1-64 | sed \"s/^/$s /\"")
             by_itself = collections.Counter(source.run(f"for i in $(seq 101); do {again}; done", within=600).split("\n"))
         by_itself.pop("", None)
