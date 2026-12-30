@@ -1,20 +1,25 @@
 # A field search: twelve programs, no bug suspected beforehand
 
 The [results table](README.md#results) has programs in which a race was already known or suspected. The question a judge will ask
-is the other one: **does Standstill find races that nobody pointed it at?** This is that test, fixed in advance so the answer
+is the other one: **does Standstill find races where nobody suspects one?** This is that test, fixed in advance so the answer
 cannot be chosen after the fact.
 
 ## What was fixed before any search ran
 
-- **The twelve.** On 2026-12-30 a [survey](lab/field.py) listed the programs in Ubuntu 26.04 that start threads in their *own*
-  code (not only in a library), among a wide set of compression, search, hashing and bioinformatics tools. They were then put in
-  the order of [Debian's installation counts](https://popcon.debian.org/by_inst.gz) and the **top twelve that fit the rules below**
-  were taken. The order and the cut-off were set before any was searched. The twelve, most installed first: `gnusort`
-  (GNU coreutils), `zstd`, `pigz`, `mksquashfs`, `plzip`, `pixz`, `lz4`, `lrzip`, `ag` (the silver searcher), `mbuffer`,
-  `lbzip2`, `hashdeep`.
-- **The rules a program had to meet:** in Ubuntu 26.04's own packages; starts threads in its own code; does a job that
-  ends on its own; runs at least two threads at once; and gives the same answer every time when run by itself (checked 101 times, with and without `guard.c`), so
-  that a difference under a hold is the tool's doing and not the input's.
+- **The candidates** are 80 packages of Ubuntu 26.04 that I listed by hand: compressors, search, hashing, media, storage and
+  bioinformatics tools. It is not every program in Ubuntu. A
+  [survey](https://github.com/emmanuelist/standstill/blob/0d1d8eb/.github/workflows/survey.yml) kept those whose own file starts
+  threads.
+- **The twelve** are the first of them that fit, in the order of
+  [Debian's installation counts](https://popcon.debian.org/by_inst.gz) of 30 December 2026: `sort` (as `gnusort`, ranked by
+  coreutils, its package in Debian), `zstd`, `pigz`, `mksquashfs`, `plzip`, `pixz`, `lz4`, `lrzip`, `ag`, `mbuffer`, `lbzip2`
+  and `hashdeep`.
+- **To fit,** a program had to start threads itself, do a small job on local files that ends, and give the same answer every time. Each
+  was run ten times with `guard.c` and ten times without. In the machine that is searched it then ran 101 times more.
+- **Seven that rank higher than the last of the twelve were left out:** par2 and john (OpenMP's library starts their threads),
+  pbzip2 (searched already, in the main table), sysbench and fio (they measure, so their answer changes), ogg123 (plays sound) and
+  hashcat (needs a graphics processor or its like). I wrote these reasons down only after the search. The list of twelve itself was
+  committed before it.
 - **The job each is given** is in [`lab/field.py`](lab/field.py): a fixed input drawn with a fixed seed, two threads of work, and
   the answer compared byte for byte. Nothing about where a race might be is given to the search.
 - **What counts as a find:** the same as in the main table. A fork must break, break again when held at the same place (at least

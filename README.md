@@ -60,12 +60,12 @@ output of every search is in [`results/`](results).
 - The workflow fails if a search finds nothing in the broken versions, finds anything in the fixed ones, or names the wrong
   other side.
 
-### Twelve programs nobody pointed it at
+### Twelve programs in which I suspected nothing
 
 The programs above were chosen because a race was known or suspected in them. To see what it does where nothing is suspected, it
-searched the [twelve most installed multithreaded programs](FIELD.md) of Ubuntu 26.04 that fit fixed rules, chosen by Debian's
-installation counts before any search ran: sort, zstd, pigz, mksquashfs, plzip, pixz, lz4, lrzip, ag, mbuffer, lbzip2 and
-hashdeep, as Ubuntu ships them. **It found no race in any of them, and in 48,927 held forks it raised no false alarm.**
+searched [twelve popular multithreaded programs](FIELD.md) as Ubuntu 26.04 ships them, picked from a list of 80 packages by
+Debian's installation counts before any of them was searched: sort, zstd, pigz, mksquashfs, plzip, pixz, lz4, lrzip, ag, mbuffer, lbzip2 and
+hashdeep. **It found no race in any of them, and in 48,927 held forks it raised no false alarm.**
 Everything, including how they were chosen and one mistake of mine on the way, is in [FIELD.md](FIELD.md).
 
 ### Why not ThreadSanitizer?
