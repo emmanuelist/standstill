@@ -108,16 +108,16 @@ def alone(case: Case, runs: int = 10) -> dict:
                 if done.returncode:
                     did["said"] = done.stdout.decode(errors="replace")[-300:]
             did[how] = {"results": dict(seen), "seconds": round(longest, 3), "kilobytes": most}
-        traced = subprocess.run(["strace", "-f", "-qq", "-e", "trace=clone3,clone,vfork", case.file, *words], capture_output=True, text=True, stdin=subprocess.DEVNULL)
-        did["threads"] = traced.stderr.count("CLONE_THREAD")
+        traced = subprocess.run(["strace", "-f", "-qq", "-e", "trace=clone3,clone,vfork", case.file, *words], capture_output=True, stdin=subprocess.DEVNULL)
+        did["threads"] = traced.stderr.count(b"CLONE_THREAD")
         did["inputs"] = [file.stat().st_size for file in files]
     return did
 
 
 def try_all() -> int:
     with concurrent.futures.ThreadPoolExecutor(2) as runs:
-        for name, did in zip(CASES, runs.map(alone, CASES.values())):
-            print(name, json.dumps(did), flush=True)
+        for name, did in {name: runs.submit(alone, case) for name, case in CASES.items()}.items():
+            print(name, json.dumps(did.result()) if not did.exception() else f"FAILED {did.exception()!r}", flush=True)
     return 0
 
 
