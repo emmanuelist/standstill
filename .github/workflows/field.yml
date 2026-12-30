@@ -6,24 +6,65 @@ on:
 permissions:
   contents: read
 jobs:
-  try:
+  monitor:
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
-      - run: python3 -m unittest discover -s tests
+      - uses: actions/cache@v4
+        id: built
+        with:
+          path: built
+          key: monitor-0.1.26-${{ hashFiles('monitor/**', 'lab/build.sh') }}
+      - if: steps.built.outputs.cache-hit != 'true'
+        run: lab/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monitor
+          path: built/virtax-vmm
+          retention-days: 3
+  search:
+    needs: monitor
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        search: [pbzip2 1/8, pbzip2 2/8]
+    env:
+      MINUTES: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: monitor
+          path: built
       - run: |
           sudo apt-get update -qq
-          sudo apt-get install -qy --no-install-recommends strace time gnu-coreutils zstd pigz squashfs-tools plzip pixz lz4 lrzip silversearcher-ag mbuffer lbzip2 hashdeep >/dev/null
-          python3 lab/field.py try | tee try.txt
-          gcc -O2 -shared -fPIC -fno-builtin -o guard.so guest/guard.c
-          head -c 400000 /usr/share/dict/words >text 2>/dev/null || seq 60000 >text
-          for w in "-l" "-l -m 1" "-l -m 1 -w 1" "-l -U" "-n -m 1 -w 1" "-g -m 1 -w 1" "-b -m 1 -w 1"; do
-            rm -f out; /usr/bin/time -f "lrzip $w: %e s %M KB, exit %x" env LD_PRELOAD=$PWD/guard.so lrzip -q -p 2 $w -f -o out text
-            rm -f out; echo "threads $(strace -f -qq -e trace=clone3 lrzip -q -p 2 $w -f -o out text 2>&1 | grep -c CLONE_THREAD)"
-          done
+          sudo apt-get install -qy --no-install-recommends gnu-coreutils zstd pigz squashfs-tools plzip pixz lz4 lrzip silversearcher-ag mbuffer lbzip2 hashdeep pbzip2 >/dev/null
+      - run: lab/setup.sh
+      - name: ${{ matrix.search }}
+        run: |
+          set -o pipefail
+          python3 -u lab/field.py search ${{ matrix.search }} | tee said.txt
+      - id: name
+        if: always()
+        run: echo "name=$(echo '${{ matrix.search }}' | tr ' /' '--')" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: try
-          path: try.txt
+          name: field-${{ steps.name.outputs.name }}
+          path: |
+            said.txt
+            field.json
+            found.json
+          if-no-files-found: ignore
+      - name: Logs
+        if: failure()
+        run: |
+          sudo journalctl --no-pager -n 60 -u virtax-worker -o cat | grep -v lsm_tree | cut -c1-400 || true
+          sudo dmesg | tail -20

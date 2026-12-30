@@ -27,7 +27,7 @@ from standstill.find import find, report  # noqa: E402
 from standstill.program import Program, guard  # noqa: E402
 
 BASE = "ubuntu:26.04"
-MINUTES = 60
+MINUTES = float(os.environ.get("MINUTES", 60))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -78,12 +78,14 @@ CASES = {case.name: case for case in (
     Case("plzip", "/usr/bin/lzip.plzip", "-n 2 -0 -B 64KiB -f -o /out /text", 200),
     Case("pixz", "/usr/bin/pixz", "-p 2 -0 -f 0.5 /text /out", 600),
     Case("lz4", "/usr/bin/lz4", "-q -T2 -B4 -f /text /out", 9000),
-    Case("lrzip", "/usr/bin/lrzip", "-q -p 2 -l -f -o /out /text", 400, parts=4),
+    Case("lrzip", "/usr/bin/lrzip", "-q -p 2 -l -m 1 -f -o /out /text", 400, parts=4),
     Case("silversearcher-ag", "/usr/bin/ag", "--workers 2 --nocolor --nogroup -Q ab /text0 /text1 /text2 /text3 /text4 /text5 /text6 /text7", 8, 8, out=None),
     Case("mbuffer", "/usr/bin/mbuffer", "-q -s 4k -m 64k -i /text -o /out", 400),
     Case("lbzip2", "/usr/bin/lbzip2", "-n 2 -1 -c /text", 400, out=None),
     Case("hashdeep", "/usr/bin/hashdeep", "-j 2 -c md5,sha256 /text0 /text1 /text2 /text3 /text4 /text5 /text6 /text7", 40, 8, out=None),
 )}
+# Not one of the twelve, for it was searched before: to see that the search works on a program as it is shipped.
+REHEARSAL = Case("pbzip2", "/usr/bin/pbzip2", "-p2 -b1 -q -c /text", 400, out=None)
 
 
 def alone(case: Case, runs: int = 10) -> dict:
@@ -160,4 +162,4 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["try"]:
         sys.exit(try_all())
     which, parts = sys.argv[3].split("/")
-    sys.exit(search(CASES[sys.argv[2]], (int(which), int(parts))))
+    sys.exit(search(CASES.get(sys.argv[2], REHEARSAL), (int(which), int(parts))))

@@ -25,9 +25,7 @@ void free(void *piece) {
     int before = errno;
     volatile unsigned char *bytes = piece;
     for (size_t at = 0; at < head(piece)->size; at++) bytes[at] = 0xdf;
-    size_t mapped = head(piece)->mapped;
-    mprotect(head(piece), mapped, PROT_NONE);
-    madvise(head(piece), mapped, MADV_DONTNEED);  /* its place stays taken, its memory does not */
+    mprotect(head(piece), head(piece)->mapped, PROT_NONE);
     errno = before;
 }
 

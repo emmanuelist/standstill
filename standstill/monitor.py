@@ -38,7 +38,7 @@ class Counted:
 
 def ask(pid: int, line: str) -> str:
     with socket.socket(socket.AF_UNIX) as stream:
-        stream.settimeout(5)
+        stream.settimeout(30)
         stream.connect(f"\0{NAME}{pid}")
         stream.sendall(line.encode() + b"\n")
         with stream.makefile() as answers:
